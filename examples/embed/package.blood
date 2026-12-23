@@ -1,0 +1,7 @@
+Package {
+    name: "embed"
+    entry: "embed.main"
+    deps: [
+        Dep { name: "bloodlog", source: .Path { path: "../.." }, allow_ffi: true }
+    ]
+}

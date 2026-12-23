@@ -1,0 +1,103 @@
+namespace bloodlog
+
+priv const VRL_PARTITION_OUTPUT: u64 = 67108864
+
+@derive(Copy)
+priv struct VrlStats {
+    priv input: u64 = 0
+    priv native: u64 = 0
+    priv aborted: u64 = 0
+    priv filtered: u64 = 0
+    priv errors: u64 = 0
+    priv rule_aborts: u64 = 0
+}
+
+priv fn vrl_stats(v: VrlStats, rules: u64) -> str {
+    let extra = if rules == 0 { "" } else { ",\"vrl_rules\":$rules,\"vrl_rule_aborts\":${v.rule_aborts}" }
+    ",\"vrl_input\":${v.input},\"vrl_native\":${v.native},\"vrl_aborted\":${v.aborted},\"vrl_filtered\":${v.filtered},\"vrl_errors\":${v.errors}${extra}"
+}
+
+priv fn vrl_error(mut part: Partial, plan: Plan, work: u64, mut buf: std.bytes.Bytes) needs { VrlHost } {
+    part.invalid += 1
+    part.vrl.errors += 1
+    if plan.skip { return }
+    let n = vrl_result(plan.vrl, work, mut buf) ?? 0
+    part.error = if n == 0 { "VRL runtime error" } else { buf.to_str_range(0, n) ?? "VRL runtime error" }
+}
+
+priv fn detect_vrl(mut part: Partial, plan: Plan, row: std.json.DocNode, raw: [u8], work: u64, mut flags: std.bytes.Bytes) needs { VrlHost } {
+    let interval: Option<i64> = .None
+    if !plan.filter.matches(row) || !in_time_range(mut part, plan, row, mut interval) { return }
+    let count = plan.remap.rules.len()
+    let native = plan.native.rules.len() == count && simple_vrl_json(raw)
+    if native {
+        part.vrl.native += 1
+    } else {
+        let status = VrlHost.detect(plan.vrl.plan, work, raw)
+        if status == 4 { return vrl_error(mut part, plan, work, mut flags) }
+        if status != 0 || (vrl_result(plan.vrl, work, mut flags) ?? 0) != count {
+            part.error = "invalid VRL rule result"
+            return
+        }
+    }
+    let lo = part.data.len()
+    let found = false
+    for i in 0..count {
+        if native {
+            if !vrl_accepts(row, plan.native.rules[i]) { continue }
+        } else {
+            let flag = flags.view_of()[i]
+            if flag == 0 { continue }
+            if flag == 2 {
+                part.vrl.rule_aborts += 1
+                continue
+            }
+            if flag != 1 {
+                part.error = "invalid VRL rule flag"
+                return
+            }
+        }
+        record_hit(mut part, plan, row, raw, lo, mut found, Candidate { index: i, verified: false })
+        if !part.error.is_empty() { return }
+    }
+}
+
+// The fast path is chosen once per partition. The same source decoder runs
+// before VRL, and every query consumes the new object and its new JSON bytes.
+// An error or abort must never forward the original or partially changed row.
+priv fn scan_partition(bytes: [u8], plan: Plan, kind: Input) -> Partial needs { VrlHost } {
+    let api = plan.vrl
+    if api.plan == 0 { return scan_source(bytes, plan, kind) }
+    let work = vrl_scratch(api)
+    defer { vrl_release(api, work) }
+    let buf = std.bytes.Bytes.new()
+    let flags = std.bytes.Bytes.new()
+    let preprocess = has_remaps(plan.remap)
+    let mapped = std.json.Doc.new()
+    scan_events(bytes, plan, kind) { mut part, row, raw, mut worker =>
+        part.vrl.input += 1
+        let status: i32 = if !preprocess { 1 } else if !plan.native.filter.code.is_empty() && simple_vrl_json(raw) {
+            part.vrl.native += 1
+            if vrl_accepts(row, plan.native.filter) { 1 } else { 3 }
+        } else { VrlHost.apply(api.plan, work, raw) }
+        if status == 1 {
+            if plan.action == .VrlRules { detect_vrl(mut part, plan, row, raw, work, mut flags) }
+            else { collect_row(mut part, plan, row, raw, mut worker) }
+        } else if status == 2 { part.vrl.aborted += 1 }
+        else if status == 3 { part.vrl.filtered += 1 }
+        else if status == 4 {
+            vrl_error(mut part, plan, work, mut buf)
+        } else if status == 0 {
+            let n = vrl_result(api, work, mut buf) ?? 0
+            let result = buf.view_of()[0..n]
+            if n == 0 || (try mapped.parse_bytes_into(result)).is_err() || !mapped.root().is_object() {
+                part.error = "invalid object from VRL plugin"
+            } else if plan.action == .VrlRules {
+                detect_vrl(mut part, plan, mapped.root(), result, work, mut flags)
+            } else {
+                collect_row(mut part, plan, mapped.root(), result, mut worker)
+            }
+        } else { part.error = "VRL plugin execution failed" }
+        if part.data.len() > VRL_PARTITION_OUTPUT { part.error = "VRL output exceeds 64 MiB per partition, reduce the projection" }
+    }
+}

@@ -1,0 +1,171 @@
+{
+  "platform": "Darwin",
+  "machine": "arm64",
+  "input_bytes": 18253611008,
+  "physical_ram_bytes": 17179869184,
+  "larger_than_ram": true,
+  "repeated_block_bytes": 1048576,
+  "block_sha256": "6e63ef6923b7a56832bce8c6998cdd43716526266328edfae8d38c34757a11b5",
+  "threads": 4,
+  "order": [
+    0,
+    1,
+    2,
+    1,
+    2,
+    0,
+    2,
+    0,
+    1
+  ],
+  "runs_per_build": 3,
+  "builds": [
+    {
+      "binary_sha256": "eba97a15913c72f33023c41d25283c1f6bb3c7cfa54a27155320c9091069bb67",
+      "rows": 71303168,
+      "matches": 8912896,
+      "plugin_sha256": "c214b1d0f5befaacfb1855af104e8a4154ba8552e3cb5bd99964246f44b0e349",
+      "vrl": ".hit = .event_id == 1\n.host = upcase!(.host)\ndel(.message)\n",
+      "where": "hit=true and host startswith LAB-",
+      "stats": {
+        "rows": 71303168,
+        "matched": 8912896,
+        "unkeyed": 0,
+        "invalid": 0,
+        "emitted": 1,
+        "detections": 0,
+        "orphans": 0,
+        "pid_reuse": 0,
+        "exits": 0,
+        "native_parquet_files": 0,
+        "adapter_files": 0,
+        "batches": 17408,
+        "max_partitions": 4,
+        "vrl_input": 71303168,
+        "vrl_native": 0,
+        "vrl_aborted": 0,
+        "vrl_filtered": 0,
+        "vrl_errors": 0
+      },
+      "samples": [
+        {
+          "seconds": 73.8429,
+          "cpu_seconds": 243.4822,
+          "mib_per_second": 235.74,
+          "max_rss_bytes": 17039360
+        },
+        {
+          "seconds": 63.9745,
+          "cpu_seconds": 234.6921,
+          "mib_per_second": 272.11,
+          "max_rss_bytes": 17022976
+        },
+        {
+          "seconds": 58.8256,
+          "cpu_seconds": 216.3516,
+          "mib_per_second": 295.93,
+          "max_rss_bytes": 17072128
+        }
+      ],
+      "median_seconds": 63.9745
+    },
+    {
+      "binary_sha256": "1ada164a6fa576c58dcce6331b99017bbc12cc5f4f3b4a4543064fd4cd1c76a9",
+      "rows": 71303168,
+      "matches": 8912896,
+      "plugin_sha256": "c214b1d0f5befaacfb1855af104e8a4154ba8552e3cb5bd99964246f44b0e349",
+      "vrl": ".hit = .event_id == 1\n.host = upcase!(.host)\ndel(.message)\n",
+      "where": "hit=true and host startswith LAB-",
+      "stats": {
+        "rows": 71303168,
+        "matched": 8912896,
+        "unkeyed": 0,
+        "invalid": 0,
+        "emitted": 1,
+        "detections": 0,
+        "orphans": 0,
+        "pid_reuse": 0,
+        "exits": 0,
+        "native_parquet_files": 0,
+        "adapter_files": 0,
+        "batches": 17408,
+        "max_partitions": 4,
+        "vrl_input": 71303168,
+        "vrl_native": 0,
+        "vrl_aborted": 0,
+        "vrl_filtered": 0,
+        "vrl_errors": 0
+      },
+      "samples": [
+        {
+          "seconds": 89.6781,
+          "cpu_seconds": 303.2925,
+          "mib_per_second": 194.12,
+          "max_rss_bytes": 16973824
+        },
+        {
+          "seconds": 92.3348,
+          "cpu_seconds": 323.1041,
+          "mib_per_second": 188.53,
+          "max_rss_bytes": 16941056
+        },
+        {
+          "seconds": 67.4376,
+          "cpu_seconds": 243.3588,
+          "mib_per_second": 258.13,
+          "max_rss_bytes": 16990208
+        }
+      ],
+      "median_seconds": 89.6781
+    },
+    {
+      "binary_sha256": "cb360f88e053df8230c62c83494fb20dcaa859a1532554a26a0046c0dc943157",
+      "rows": 71303168,
+      "matches": 8912896,
+      "plugin_sha256": "628742def5c6515ac82925b7dff401fc35e41e66356b15212224c568f4808586",
+      "vrl": ".hit = .event_id == 1\n.host = upcase!(.host)\ndel(.message)\n",
+      "where": "hit=true and host startswith LAB-",
+      "stats": {
+        "rows": 71303168,
+        "matched": 8912896,
+        "unkeyed": 0,
+        "invalid": 0,
+        "emitted": 1,
+        "detections": 0,
+        "orphans": 0,
+        "pid_reuse": 0,
+        "exits": 0,
+        "native_parquet_files": 0,
+        "adapter_files": 0,
+        "batches": 17408,
+        "max_partitions": 4,
+        "vrl_input": 71303168,
+        "vrl_native": 0,
+        "vrl_aborted": 0,
+        "vrl_filtered": 0,
+        "vrl_errors": 0
+      },
+      "samples": [
+        {
+          "seconds": 97.6756,
+          "cpu_seconds": 317.8501,
+          "mib_per_second": 178.22,
+          "max_rss_bytes": 16744448
+        },
+        {
+          "seconds": 71.147,
+          "cpu_seconds": 256.8243,
+          "mib_per_second": 244.68,
+          "max_rss_bytes": 16646144
+        },
+        {
+          "seconds": 59.9026,
+          "cpu_seconds": 218.9537,
+          "mib_per_second": 290.61,
+          "max_rss_bytes": 17006592
+        }
+      ],
+      "median_seconds": 71.147
+    }
+  ]
+}

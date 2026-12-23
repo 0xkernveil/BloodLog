@@ -1,0 +1,547 @@
+{
+  "host": {
+    "kernel": "6.18.58.1-microsoft-standard-WSL2",
+    "cpu": "12th Gen Intel(R) Core(TM) i5-12400",
+    "logical_cpus": 4,
+    "python": "3.12.3"
+  },
+  "platform": "Linux",
+  "machine": "x86_64",
+  "revision": "7e5653f48a85fd2e12f79f2ead7451776e49dce0",
+  "threads": 4,
+  "rules": 3163,
+  "fixture_repeats": 210,
+  "runs": 3,
+  "seed": 719,
+  "versions": {
+    "indexed": "BloodLog 0.2.0-dev",
+    "linear": "BloodLog 0.2.0-dev",
+    "baseline": "BloodLog 0.1.0-dev"
+  },
+  "sha256": {
+    "indexed": "730e708d284b1681b95805ff2ada7b8a26c15d8eefd2eed3d98b4e00826b3b23",
+    "linear": "730e708d284b1681b95805ff2ada7b8a26c15d8eefd2eed3d98b4e00826b3b23",
+    "baseline": "8eb0facd6e07a27905e70c116d9d3fd57f72e51369f84bacea5cf371302d9db0"
+  },
+  "workloads": {
+    "fixtures": {
+      "rows": 100170,
+      "bytes": 400018080,
+      "input_sha256": "20819ebc2271153da8e0f396dcfd0f9bb4cd1051665b7b087138412b84c6d13f",
+      "measurements": {
+        "indexed": {
+          "samples": [
+            {
+              "seconds": 11.597692,
+              "cpu_seconds": 26.052603,
+              "rss_bytes": 62332928
+            },
+            {
+              "seconds": 11.256487,
+              "cpu_seconds": 26.217137,
+              "rss_bytes": 62156800
+            },
+            {
+              "seconds": 11.497287,
+              "cpu_seconds": 26.392233,
+              "rss_bytes": 62521344
+            }
+          ],
+          "median_seconds": 11.497287,
+          "rows_per_second": 8712.49,
+          "median_cpu_seconds": 26.217137
+        },
+        "baseline": {
+          "samples": [
+            {
+              "seconds": 35.561274,
+              "cpu_seconds": 91.284977,
+              "rss_bytes": 58925056
+            },
+            {
+              "seconds": 36.749395,
+              "cpu_seconds": 93.337229,
+              "rss_bytes": 58761216
+            },
+            {
+              "seconds": 36.554761,
+              "cpu_seconds": 93.196298,
+              "rss_bytes": 58732544
+            }
+          ],
+          "median_seconds": 36.554761,
+          "rows_per_second": 2740.27,
+          "median_cpu_seconds": 93.196298
+        },
+        "linear": {
+          "samples": [
+            {
+              "seconds": 37.516155,
+              "cpu_seconds": 95.24685,
+              "rss_bytes": 61890560
+            },
+            {
+              "seconds": 36.780622,
+              "cpu_seconds": 94.057537,
+              "rss_bytes": 61771776
+            },
+            {
+              "seconds": 36.820192,
+              "cpu_seconds": 93.995265,
+              "rss_bytes": 61759488
+            }
+          ],
+          "median_seconds": 36.820192,
+          "rows_per_second": 2720.52,
+          "median_cpu_seconds": 94.057537
+        }
+      },
+      "order": [
+        "indexed",
+        "indexed",
+        "indexed",
+        "baseline",
+        "baseline",
+        "linear",
+        "baseline",
+        "linear",
+        "linear"
+      ],
+      "plan": {
+        "sigma_profiles": 126,
+        "sigma_eventid_rules": 342,
+        "sigma_literal_rules": 2954,
+        "sigma_candidates": 76497330,
+        "sigma_pruned": 72719640
+      },
+      "matched": 98490,
+      "detections": 178710,
+      "rules_fired": 495,
+      "ordered_evidence_sha256": "dcc1d96878e48e893864960dc53b93ab710d65e57883a03c1561a6e71f2a0176"
+    },
+    "office": {
+      "rows": 100000,
+      "bytes": 44625411,
+      "input_sha256": "82c53922a95e5200e987f376746f9176ecff8ba13df74727ce53802dfe699349",
+      "measurements": {
+        "indexed": {
+          "samples": [
+            {
+              "seconds": 2.209642,
+              "cpu_seconds": 7.24835,
+              "rss_bytes": 60497920
+            },
+            {
+              "seconds": 2.186354,
+              "cpu_seconds": 7.207801,
+              "rss_bytes": 60444672
+            },
+            {
+              "seconds": 2.187081,
+              "cpu_seconds": 7.463106,
+              "rss_bytes": 60592128
+            }
+          ],
+          "median_seconds": 2.187081,
+          "rows_per_second": 45723.04,
+          "median_cpu_seconds": 7.24835
+        },
+        "linear": {
+          "samples": [
+            {
+              "seconds": 6.903626,
+              "cpu_seconds": 24.723974,
+              "rss_bytes": 60186624
+            },
+            {
+              "seconds": 6.959451,
+              "cpu_seconds": 25.339007,
+              "rss_bytes": 60198912
+            },
+            {
+              "seconds": 6.840061,
+              "cpu_seconds": 24.643345,
+              "rss_bytes": 60309504
+            }
+          ],
+          "median_seconds": 6.903626,
+          "rows_per_second": 14485.14,
+          "median_cpu_seconds": 24.723974
+        },
+        "baseline": {
+          "samples": [
+            {
+              "seconds": 6.761436,
+              "cpu_seconds": 24.227396,
+              "rss_bytes": 57180160
+            },
+            {
+              "seconds": 6.757199,
+              "cpu_seconds": 24.071738,
+              "rss_bytes": 57188352
+            },
+            {
+              "seconds": 7.337527,
+              "cpu_seconds": 26.504742,
+              "rss_bytes": 57184256
+            }
+          ],
+          "median_seconds": 6.761436,
+          "rows_per_second": 14789.76,
+          "median_cpu_seconds": 24.227396
+        }
+      },
+      "order": [
+        "indexed",
+        "linear",
+        "indexed",
+        "baseline",
+        "linear",
+        "linear",
+        "baseline",
+        "indexed",
+        "baseline"
+      ],
+      "control_hits": {
+        "0badd08f-c6a3-4630-90d3-6875cca440be": 10000
+      },
+      "control_classification": {
+        "informational": 10000,
+        "false_positives": 0
+      },
+      "plan": {
+        "sigma_profiles": 126,
+        "sigma_eventid_rules": 342,
+        "sigma_literal_rules": 2954,
+        "sigma_candidates": 26450000,
+        "sigma_pruned": 25190000
+      },
+      "matched": 10000,
+      "detections": 10000,
+      "rules_fired": 1,
+      "ordered_evidence_sha256": "f9421e85e0c83110737d0448e0b3ea341ac28d5d035352ad8f2111a49c466866"
+    },
+    "missing_parent": {
+      "rows": 100000,
+      "bytes": 43985411,
+      "input_sha256": "d2eea8773fe4bafa8dd61f074397b483762839dc0e92bdd39302143dd61a6fe6",
+      "measurements": {
+        "linear": {
+          "samples": [
+            {
+              "seconds": 7.764257,
+              "cpu_seconds": 27.853832,
+              "rss_bytes": 60137472
+            },
+            {
+              "seconds": 6.999906,
+              "cpu_seconds": 25.278261,
+              "rss_bytes": 60313600
+            },
+            {
+              "seconds": 6.801545,
+              "cpu_seconds": 24.429553,
+              "rss_bytes": 60448768
+            }
+          ],
+          "median_seconds": 6.999906,
+          "rows_per_second": 14285.91,
+          "median_cpu_seconds": 25.278261
+        },
+        "baseline": {
+          "samples": [
+            {
+              "seconds": 8.289081,
+              "cpu_seconds": 29.807654,
+              "rss_bytes": 57155584
+            },
+            {
+              "seconds": 7.19157,
+              "cpu_seconds": 26.056365,
+              "rss_bytes": 57049088
+            },
+            {
+              "seconds": 6.697979,
+              "cpu_seconds": 24.211515,
+              "rss_bytes": 57151488
+            }
+          ],
+          "median_seconds": 7.19157,
+          "rows_per_second": 13905.17,
+          "median_cpu_seconds": 26.056365
+        },
+        "indexed": {
+          "samples": [
+            {
+              "seconds": 2.302525,
+              "cpu_seconds": 7.75808,
+              "rss_bytes": 60592128
+            },
+            {
+              "seconds": 2.188729,
+              "cpu_seconds": 7.079579,
+              "rss_bytes": 60563456
+            },
+            {
+              "seconds": 2.141521,
+              "cpu_seconds": 7.030214,
+              "rss_bytes": 60579840
+            }
+          ],
+          "median_seconds": 2.188729,
+          "rows_per_second": 45688.62,
+          "median_cpu_seconds": 7.079579
+        }
+      },
+      "order": [
+        "linear",
+        "baseline",
+        "indexed",
+        "baseline",
+        "indexed",
+        "baseline",
+        "linear",
+        "indexed",
+        "linear"
+      ],
+      "control_hits": {
+        "0badd08f-c6a3-4630-90d3-6875cca440be": 10000,
+        "d2b7a134-9c3e-4f8a-b56d-e0c1f8a29b47": 20000
+      },
+      "control_classification": {
+        "informational": 10000,
+        "false_positives": 20000
+      },
+      "plan": {
+        "sigma_profiles": 126,
+        "sigma_eventid_rules": 342,
+        "sigma_literal_rules": 2954,
+        "sigma_candidates": 26450000,
+        "sigma_pruned": 25190000
+      },
+      "matched": 30000,
+      "detections": 30000,
+      "rules_fired": 2,
+      "ordered_evidence_sha256": "a65f46cb2e9ed7289870d2797424faf3cb6ff36a42f36380b38b783fc4209079"
+    },
+    "security": {
+      "rows": 62031,
+      "bytes": 31526912,
+      "input_sha256": "b3f8498d8a99740f7381518fd332cbb67c0bfed0a5b4320d407e485b3ee682fb",
+      "measurements": {
+        "indexed": {
+          "samples": [
+            {
+              "seconds": 0.993627,
+              "cpu_seconds": 2.180711,
+              "rss_bytes": 92409856
+            },
+            {
+              "seconds": 0.997459,
+              "cpu_seconds": 2.173279,
+              "rss_bytes": 87478272
+            },
+            {
+              "seconds": 1.015282,
+              "cpu_seconds": 2.209394,
+              "rss_bytes": 87810048
+            }
+          ],
+          "median_seconds": 0.997459,
+          "rows_per_second": 62189.02,
+          "median_cpu_seconds": 2.180711
+        },
+        "linear": {
+          "samples": [
+            {
+              "seconds": 2.413338,
+              "cpu_seconds": 7.510476,
+              "rss_bytes": 92356608
+            },
+            {
+              "seconds": 2.273812,
+              "cpu_seconds": 7.245596,
+              "rss_bytes": 91983872
+            },
+            {
+              "seconds": 2.452958,
+              "cpu_seconds": 7.32839,
+              "rss_bytes": 91213824
+            }
+          ],
+          "median_seconds": 2.413338,
+          "rows_per_second": 25703.4,
+          "median_cpu_seconds": 7.32839
+        }
+      },
+      "order": [
+        "indexed",
+        "indexed",
+        "indexed",
+        "linear",
+        "linear",
+        "linear"
+      ],
+      "plan": {
+        "sigma_profiles": 126,
+        "sigma_eventid_rules": 342,
+        "sigma_literal_rules": 2954,
+        "sigma_candidates": 715361,
+        "sigma_pruned": 624275
+      },
+      "matched": 3657,
+      "detections": 3658,
+      "rules_fired": 9,
+      "ordered_evidence_sha256": "a91453d626207704de0a794bf7ab8a3b8a2c66af3327ce663df1dde381d9d984"
+    },
+    "otrf": {
+      "rows": 100000,
+      "bytes": 195639936,
+      "input_sha256": "b3d5f6c64f52f1dbfd11f6f2995221823084d81aeaeabb9cd9a42ca6afa423e3",
+      "measurements": {
+        "linear": {
+          "samples": [
+            {
+              "seconds": 6.783769,
+              "cpu_seconds": 20.73604,
+              "rss_bytes": 59789312
+            },
+            {
+              "seconds": 6.828494,
+              "cpu_seconds": 20.606417,
+              "rss_bytes": 59822080
+            },
+            {
+              "seconds": 6.840441,
+              "cpu_seconds": 20.539234,
+              "rss_bytes": 59924480
+            }
+          ],
+          "median_seconds": 6.828494,
+          "rows_per_second": 14644.52,
+          "median_cpu_seconds": 20.606417
+        },
+        "baseline": {
+          "samples": [
+            {
+              "seconds": 6.803664,
+              "cpu_seconds": 20.104775,
+              "rss_bytes": 56827904
+            },
+            {
+              "seconds": 6.736733,
+              "cpu_seconds": 20.27754,
+              "rss_bytes": 56922112
+            },
+            {
+              "seconds": 6.780138,
+              "cpu_seconds": 20.95278,
+              "rss_bytes": 56942592
+            }
+          ],
+          "median_seconds": 6.780138,
+          "rows_per_second": 14748.96,
+          "median_cpu_seconds": 20.27754
+        },
+        "indexed": {
+          "samples": [
+            {
+              "seconds": 0.707209,
+              "cpu_seconds": 1.979537,
+              "rss_bytes": 60579840
+            },
+            {
+              "seconds": 0.718352,
+              "cpu_seconds": 1.996659,
+              "rss_bytes": 60579840
+            },
+            {
+              "seconds": 0.753609,
+              "cpu_seconds": 2.004535,
+              "rss_bytes": 60440576
+            }
+          ],
+          "median_seconds": 0.718352,
+          "rows_per_second": 139207.52,
+          "median_cpu_seconds": 1.996659
+        }
+      },
+      "order": [
+        "linear",
+        "linear",
+        "baseline",
+        "indexed",
+        "indexed",
+        "linear",
+        "baseline",
+        "baseline",
+        "indexed"
+      ],
+      "plan": {
+        "sigma_profiles": 126,
+        "sigma_eventid_rules": 342,
+        "sigma_literal_rules": 2954,
+        "sigma_candidates": 10241837,
+        "sigma_pruned": 10042201
+      },
+      "matched": 18,
+      "detections": 29,
+      "rules_fired": 6,
+      "ordered_evidence_sha256": "387815889cd63e0ef1fac65d2db5692082305903c1b63032a15321a2b9821fbd"
+    }
+  },
+  "native_evtx_sha256": "4abf5f2c256e70f5ac47164b542259dce3901d0f0ba13a3e58a573f10ff8fb86",
+  "otrf": {
+    "source": "https://raw.githubusercontent.com/OTRF/Security-Datasets/d9d40ef123d2c87d5d3df28c96bcab4f0faccc87/datasets/compound/apt29/day2/apt29_evals_day2_manual.zip",
+    "archive_sha256": "377f8cba5db95a453a3ee8bd19f493efafc23724541482a4da99da28ee4665f9",
+    "member": "apt29_evals_day2_manual_2020-05-02035409.json",
+    "unique_host_channel_record": 100000,
+    "channels": {
+      "Microsoft-Windows-Bits-Client/Operational": 1,
+      "Microsoft-Windows-Sysmon/Operational": 99352,
+      "Microsoft-Windows-WMI-Activity/Operational": 7,
+      "Security": 636,
+      "System": 4
+    },
+    "event_ids": {
+      "1": 49,
+      "2": 68,
+      "3": 31,
+      "5": 69,
+      "7": 4341,
+      "9": 59,
+      "10": 15925,
+      "11": 1385,
+      "12": 45073,
+      "13": 32053,
+      "18": 12,
+      "22": 8,
+      "23": 279,
+      "306": 1,
+      "4624": 4,
+      "4627": 4,
+      "4634": 3,
+      "4656": 71,
+      "4658": 130,
+      "4663": 65,
+      "4670": 7,
+      "4672": 4,
+      "4673": 18,
+      "4674": 2,
+      "4688": 11,
+      "4689": 35,
+      "4690": 65,
+      "4698": 1,
+      "4703": 49,
+      "4799": 2,
+      "5140": 1,
+      "5156": 92,
+      "5158": 68,
+      "5379": 4,
+      "5857": 6,
+      "5860": 1,
+      "7036": 3,
+      "7040": 1
+    }
+  }
+}

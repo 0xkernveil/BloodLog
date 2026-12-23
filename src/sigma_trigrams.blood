@@ -1,0 +1,80 @@
+namespace bloodlog
+
+// A missing trigram is conclusive. Collisions only send more work to the
+// exact matcher. The same decoded and case-folded bytes feed both paths.
+priv struct Trigrams {
+    priv bits: [u64; 32] = [0; 32]
+    // Keep a small inline table for typical fields. Long powershell code
+    // blocks would saturate it and trigger a full scan for most tests.
+    priv large: Vec<u64> = []
+}
+
+@derive(Copy)
+priv struct CheckGrams {
+    priv left: u64 = 0
+    priv right: u64 = 0
+    priv enabled: bool = false
+}
+
+priv fn gram_at(bytes: [u8], i: u64) -> u64 {
+    (bytes[i].to_u64() * 6481 + bytes[i + 1].to_u64() * 89 + bytes[i + 2].to_u64()) & 65535
+}
+
+priv fn grams_for(value: str) -> CheckGrams {
+    if value.len() < 3 { return CheckGrams {} }
+    CheckGrams { left: gram_at(value, (value.len() - 3) / 3), right: gram_at(value, value.len() - 3), enabled: true }
+}
+
+priv fn add_grams(mut grams: Trigrams, bytes: [u8]) {
+    if bytes.len() < 3 { return }
+    if !grams.large.is_empty() {
+        for i in 0..bytes.len() - 2 {
+            let n = gram_at(bytes, i)
+            grams.large[n / 64] |= 1u64 << (n % 64).to_u8()
+        }
+        return
+    }
+    for i in 0..bytes.len() - 2 {
+        let n = gram_at(bytes, i) & 2047
+        grams.bits[n / 64] |= 1u64 << (n % 64).to_u8()
+    }
+}
+
+priv fn gram_present(g: Trigrams, n: u64) -> bool {
+    let word = if g.large.is_empty() { g.bits[(n & 2047) / 64] } else { g.large[n / 64] }
+    (word & (1u64 << (n % 64).to_u8())) != 0
+}
+
+priv fn possible_grams(g: Trigrams, c: CheckGrams) -> bool {
+    !c.enabled || (gram_present(g, c.left) && gram_present(g, c.right))
+}
+
+priv struct KeywordCache {
+    priv row: u64 = 0
+    priv grams: Trigrams = Trigrams {}
+    priv total: u64 = 0
+}
+
+priv fn add_keywords(mut index: KeywordCache, value: std.json.DocNode) {
+    if index.total > 262144 { return }
+    if value.is_object() {
+        let items = value.fields()
+        while items.next(value) is .Some(item) { add_keywords(mut index, item.value) }
+    } else if value.is_array() {
+        let items = value.elems()
+        while items.next(value) is .Some(item) { add_keywords(mut index, item) }
+    } else if !value.is_null() {
+        index.total += value.raw_bytes().len()
+        if index.total <= 262144 { add_grams(mut index.grams, std.text.lower(as_text(value))) }
+    }
+}
+
+priv fn keyword_possible(mut worker: Worker, row: std.json.DocNode, p: Predicate) -> bool {
+    if !p.unbound || !p.grams.enabled { return true }
+    if worker.keywords.row != worker.row {
+        worker.keywords = KeywordCache { row: worker.row }
+        if row.raw_bytes().len() > 2048 { worker.keywords.grams.large = Vec.filled(1024, 0) }
+        add_keywords(mut worker.keywords, row)
+    }
+    worker.keywords.total > 262144 || possible_grams(worker.keywords.grams, p.grams)
+}

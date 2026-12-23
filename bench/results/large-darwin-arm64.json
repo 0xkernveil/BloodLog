@@ -1,0 +1,16 @@
+{
+  "platform": "Darwin",
+  "machine": "arm64",
+  "binary_sha256": "efa6ff1cddcc95b5a1adc2b53999eea14800f3324731a267138938c73abbeb16",
+  "input_bytes": 18253611008,
+  "physical_ram_bytes": 17179869184,
+  "larger_than_ram": true,
+  "repeated_block_bytes": 1048576,
+  "threads": 4,
+  "rows": 71303168,
+  "matches": 8912896,
+  "max_rss_bytes": 4603904,
+  "seconds": 14.146,
+  "cpu_seconds": 12.838,
+  "mib_per_second": 1230.6
+}

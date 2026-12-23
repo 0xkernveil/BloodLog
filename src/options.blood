@@ -1,0 +1,363 @@
+namespace bloodlog
+
+@derive(Copy, Eq)
+priv enum Input { Lines, Json, Csv, Raw, Syslog, Audit, AuditEvent, Parquet, Evtx }
+
+@derive(Copy, Eq)
+priv enum Output { Lines, Json, Html, Tree, BloodDb, BloodDbBatch }
+
+@derive(Copy, Eq)
+priv enum Action { Scan, Count, Group, Sigma, VrlRules, Correlate, Tree }
+
+priv struct Plan {
+    priv action: Action = .Scan
+    priv output: Output = .Lines
+    priv sql: bool = false
+    priv rank: Rank = .Input
+    priv destination: str = ""
+    priv input: str = "auto"
+    priv join_audit: bool = true
+    priv audit_timeout: i64 = 2000000000
+    priv audit_max_pending: u64 = 4096
+    priv parquet_mode: ParquetMode = .Auto
+    priv paths: Vec<str> = []
+    priv remap: RemapOptions = RemapOptions {}
+    priv vrl: Vrl = Vrl {}
+    priv native: VrlPredicates = VrlPredicates {}
+    priv filter: Matcher = Matcher {}
+    priv columns: Vec<Field> = []
+    priv groups: Vec<Field> = []
+    priv threads: u64 = 4
+    priv limit: u64 = std.u64.MAX
+    priv max_keys: u64 = 100000
+    priv skip: bool = false
+    priv stats: bool = false
+    priv provenance: bool = false
+    priv rule_paths: Vec<str> = []
+    priv bindings: Vec<Binding> = []
+    priv rules: Vec<Rule> = []
+    priv slots: u64 = 0
+    priv strict_source: bool = false
+    priv sigma_index: bool = true
+    priv profiles: Vec<Profile> = []
+    priv indexed_ids: u64 = 0
+    priv indexed_literals: u64 = 0
+    priv window_file: str = ""
+    priv correlation_id: str = ""
+    priv window: Option<SigmaWindow> = .None
+    priv first: Matcher = Matcher {}
+    priv second: Matcher = Matcher {}
+    priv within: i64 = 0
+    priv bucket: i64 = 0
+    priv threshold: u64 = 0
+    priv max_pending: u64 = 1000000
+    priv watermark: i64 = 0
+    priv max_reorder: u64 = 100000
+    priv drop_late: bool = false
+    priv cooldown: i64 = 0
+    priv distinct: Vec<Field> = []
+    priv chain_len: u64 = 0
+    priv time_key: Option<Field> = .None
+    priv since: Option<i64> = .None
+    priv until: Option<i64> = .None
+}
+
+priv fn source(input: str, path: str) -> Input fails { Problem } {
+    if input != "auto" {
+        return match input {
+            "ndjson" | "jsonl" => .Lines
+            "json" => .Json
+            "csv" => .Csv
+            "raw" => .Raw
+            "parquet" => .Parquet
+            "evtx" => .Evtx
+            "syslog" => .Syslog
+            "audit" | "auditd" => .Audit
+            _ => fail Problem { message: "unsupported input '$input'" }
+        }
+    }
+    let lower = std.text.ascii_lower_str(path)
+    if lower.ends_with(".csv") { return .Csv }
+    if lower.ends_with(".json") { return .Json }
+    if lower.ends_with(".syslog") || lower.ends_with("/syslog") || lower == "syslog" { return .Syslog }
+    if lower.ends_with(".audit") || lower.ends_with(".auditd") || lower.ends_with("audit.log") { return .Audit }
+    if lower.ends_with(".parquet") || lower.ends_with(".pq") { return .Parquet }
+    if lower.ends_with(".evtx") { return .Evtx }
+    .Lines
+}
+
+priv fn argument(args: Vec<str>, mut i: u64) -> str fails { Problem } {
+    if i == args.len() { fail Problem { message: "missing value for ${args[i - 1]}" } }
+    i += 1
+    args[i - 1].clone()
+}
+
+priv fn positive(s: str, name: str, maximum: u64) -> u64 fails { Problem } {
+    let n = std.num.parse_u64(s) ?? 0
+    if n == 0 || n > maximum { fail Problem { message: "$name must be in 1..$maximum" } }
+    n
+}
+
+priv fn options(args: Vec<str>) -> Plan fails { Problem } {
+    let p = Plan {}
+    let i: u64 = 0
+    if args.len() > 0 {
+        if args[0] == "scan" { i = 1 }
+        if args[0] == "query" {
+            i = 1
+            sql(mut p, argument(args, mut i)?)?
+        }
+        if args[0] == "tree" {
+            p.action = .Tree
+            i = 1
+        }
+        if args[0] == "correlate" {
+            p.action = .Correlate
+            i = 1
+        }
+        if args[0] == "sigma" {
+            p.action = .Sigma
+            i = 1
+        }
+        if args[0] == "vrl" {
+            p.action = .VrlRules
+            i = 1
+        }
+        if args[0] == "count" {
+            p.action = .Count
+            i = 1
+        }
+    }
+    let end = false
+    let has_stdin = false
+    let seen: Set<str> = Set.new()
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if end || !arg.starts_with("-") || arg == "-" {
+            if arg == "-" && has_stdin { fail Problem { message: "stdin may only be read once" } }
+            has_stdin = has_stdin || arg == "-"
+            p.paths.push(move arg)
+            continue
+        }
+        let option = match arg {
+            "-s" => "--select"
+            "-w" => "--where"
+            "-o" => "--output"
+            "-i" => "--input"
+            "-f" => "--format"
+            "-j" => "--threads"
+            "-r" | "--sigma" => "--rule"
+            _ => arg.clone()
+        }
+        let key = if option == "--top" { "--limit" } else { option.clone() }
+        if option != "--rule" && option != "--define" && option != "--vrl" && option != "--vrl-expr" && !seen.insert(key.clone()) {
+            fail Problem { message: "duplicate option or conflicting values for $key" }
+        }
+        if p.sql && (option == "--select" || option == "--where" || option == "--count" || option == "--group-by" || option == "--rule" || option == "--bucket" || key == "--limit") {
+            fail Problem { message: "put query clauses inside SELECT instead of using $arg" }
+        }
+        match option {
+            "--" => end = true
+            "--count" => {
+                if p.action == .Scan { p.action = .Count }
+                else if p.action != .Count && p.action != .Group { fail Problem { message: "--count requires scan" } }
+            }
+            "--rule" => {
+                if p.action == .VrlRules {
+                    if arg == "--sigma" { fail Problem { message: "use --rule with VRL detectors" } }
+                    let name = argument(args, mut i)?
+                    if name.is_empty() { fail Problem { message: "empty VRL rule path" } }
+                    p.remap.rules.push(VrlSource { name: move name })
+                    continue
+                }
+                if p.action != .Sigma && p.action != .Scan { fail Problem { message: "incompatible --rule option" } }
+                p.action = .Sigma
+                p.rule_paths.push(argument(args, mut i)?)
+            }
+            "--strict-source" => p.strict_source = true
+            "--rule-id" => {
+                p.correlation_id = argument(args, mut i)?
+                if p.correlation_id.is_empty() { fail Problem { message: "empty correlation ID" } }
+            }
+            "--sigma-mode" => {
+                let mode = argument(args, mut i)?
+                if mode != "auto" && mode != "linear" { fail Problem { message: "--sigma-mode must be auto or linear" } }
+                p.sigma_index = mode == "auto"
+            }
+            "--vrl" | "--vrl-expr" | "--vrl-filter" | "--vrl-filter-expr" | "--vrl-timezone" => {
+                remap_option(mut p.remap, option, argument(args, mut i)?)?
+            }
+            "--vrl-mode" => {
+                let mode = argument(args, mut i)?
+                if mode != "auto" && mode != "runtime" { fail Problem { message: "VRL mode must be auto or runtime" } }
+                p.remap.runtime = mode == "runtime"
+            }
+            "--define" => p.bindings.push(binding(argument(args, mut i)?)?)
+            "--correlation" => {
+                p.window_file = argument(args, mut i)?
+                if p.window_file.is_empty() { fail Problem { message: "missing Sigma correlation file" } }
+            }
+            "--time" => p.time_key = .Some(field(argument(args, mut i)?)?)
+            "--bucket" => p.bucket = duration(argument(args, mut i)?)?
+            "--since" | "--until" => {
+                let t = timestamp(argument(args, mut i)?) ?? fail Problem { message: "invalid time for $arg" }
+                if arg == "--since" { p.since = .Some(t) } else { p.until = .Some(t) }
+            }
+            "--max-pending" => p.max_pending = positive(argument(args, mut i)?, arg, 10000000)?
+            "--watermark" => p.watermark = duration(argument(args, mut i)?)?
+            "--cooldown" => p.cooldown = duration(argument(args, mut i)?)?
+            "--max-reorder" => p.max_reorder = positive(argument(args, mut i)?, arg, 1000000)?
+            "--late" => {
+                let policy = argument(args, mut i)?
+                if policy != "fail" && policy != "drop" { fail Problem { message: "--late must be fail or drop" } }
+                p.drop_late = policy == "drop"
+            }
+            "--first" | "--then" | "--by" | "--within" | "--threshold" => {
+                if p.action != .Correlate { fail Problem { message: "$arg requires correlate" } }
+                let s = argument(args, mut i)?
+                match arg {
+                    "--by" => p.groups = field_list(s)?
+                    "--first" => p.first = Matcher.compile(s)?
+                    "--then" => p.second = Matcher.compile(s)?
+                    "--within" => p.within = duration(s)?
+                    _ => p.threshold = positive(s, arg, 10000000)?
+                }
+            }
+            "--where" => p.filter = Matcher.compile(argument(args, mut i)?)?
+            "--select" => p.columns = field_list(argument(args, mut i)?)?
+            "--group-by" => {
+                if p.action != .Scan && p.action != .Count { fail Problem { message: "--group-by requires scan or count" } }
+                p.groups = field_list(argument(args, mut i)?)?
+                p.action = .Group
+            }
+            "--threads" => p.threads = positive(argument(args, mut i)?, arg, 32)?
+            "--top" => {
+                p.limit = positive(argument(args, mut i)?, arg, std.u64.MAX)?
+                p.rank = .Desc
+            }
+            "--limit" => p.limit = positive(argument(args, mut i)?, arg, std.u64.MAX)?
+            "--max-keys" => p.max_keys = positive(argument(args, mut i)?, arg, 10000000)?
+            "--input" => p.input = argument(args, mut i)?
+            "--audit-mode" => {
+                let mode = argument(args, mut i)?
+                if mode != "event" && mode != "line" { fail Problem { message: "--audit-mode must be event or line" } }
+                p.join_audit = mode == "event"
+            }
+            "--audit-timeout" => p.audit_timeout = duration(argument(args, mut i)?)?
+            "--audit-max-pending" => p.audit_max_pending = positive(argument(args, mut i)?, arg, 100000)?
+            "--parquet-mode" => {
+                let mode = argument(args, mut i)?
+                p.parquet_mode = match mode {
+                    "native" => .Native
+                    "rows" => .Rows
+                    "auto" => .Auto
+                    _ => fail Problem { message: "Parquet mode must be auto, native or rows" }
+                }
+            }
+            "--output" => {
+                p.destination = argument(args, mut i)?
+                if p.destination.is_empty() { fail Problem { message: "empty output path" } }
+            }
+            "--format" => {
+                let name = argument(args, mut i)?
+                p.output = match name {
+                    "json" => .Json
+                    "html" => .Html
+                    "tree" => .Tree
+                    "blooddb" => .BloodDb
+                    "blooddb-batch" => .BloodDbBatch
+                    "ndjson" | "jsonl" => .Lines
+                    _ => fail Problem { message: "unsupported output '$name'" }
+                }
+            }
+            "--skip-invalid" => p.skip = true
+            "--stats" => p.stats = true
+            "--with-source" => p.provenance = true
+            _ => fail Problem { message: "unknown option '$arg' (see --help)" }
+        }
+    }
+    if p.bucket > 0 {
+        if p.action != .Scan && p.action != .Count && p.action != .Group {
+            fail Problem { message: "--bucket requires scan or count" }
+        }
+        for key in p.groups {
+            if key.name == "bucket" { fail Problem { message: "'bucket' is reserved for the time interval" } }
+        }
+        p.action = .Group
+    }
+    if p.rank != .Input && p.action != .Group { fail Problem { message: "--top requires --group-by or --bucket" } }
+    if p.output == .Tree && p.action != .Tree { fail Problem { message: "--format tree requires tree" } }
+    if p.action == .Correlate {
+        if p.within == 0 || p.groups.is_empty() { fail Problem { message: "correlate requires --within and --by" } }
+        if p.threshold > 0 {
+            if !p.second.code.is_empty() || !p.first.code.is_empty() { fail Problem { message: "use --where with --threshold" } }
+            if p.threshold > p.max_pending { fail Problem { message: "--threshold exceeds --max-pending" } }
+        } else if p.first.code.is_empty() || p.second.code.is_empty() {
+            fail Problem { message: "use --first and --then, or --threshold" }
+        }
+    }
+    if p.since.is_some() && p.until.is_some() && (p.since ?? 0) >= (p.until ?? 0) {
+        fail Problem { message: "--since must precede --until" }
+    }
+    if p.action == .Sigma && p.rule_paths.is_empty() { fail Problem { message: "sigma requires --rule FILE" } }
+    if p.action == .VrlRules && p.remap.rules.is_empty() { fail Problem { message: "vrl requires --rule FILE or DIR" } }
+    let individual = p.action == .Scan || p.action == .Sigma || p.action == .VrlRules
+    if p.provenance && (!individual || !p.window_file.is_empty()) {
+        fail Problem { message: "--with-source requires scan, sigma or vrl without correlation" }
+    }
+    if !p.window_file.is_empty() && (p.action != .Sigma || !p.columns.is_empty()) {
+        fail Problem { message: "--correlation requires sigma and emits window evidence without --select" }
+    }
+    if seen.contains("--max-pending") && p.action != .Correlate && p.window_file.is_empty() {
+        fail Problem { message: "--max-pending requires correlate or --correlation" }
+    }
+    if p.watermark > 0 && p.action != .Correlate && p.window_file.is_empty() {
+        fail Problem { message: "--watermark requires correlate or --correlation" }
+    }
+    if p.watermark == 0 && (seen.contains("--late") || seen.contains("--max-reorder")) {
+        fail Problem { message: "--late and --max-reorder require --watermark" }
+    }
+    if p.cooldown > 0 && p.threshold == 0 && p.window_file.is_empty() {
+        fail Problem { message: "--cooldown requires a count threshold" }
+    }
+    if p.strict_source && p.action != .Sigma { fail Problem { message: "--strict-source requires sigma" } }
+    if seen.contains("--sigma-mode") && (p.action != .Sigma || !p.window_file.is_empty()) {
+        fail Problem { message: "--sigma-mode requires a Sigma rule scan" }
+    }
+    if !p.bindings.is_empty() && p.action != .Sigma { fail Problem { message: "--define requires sigma" } }
+    if !p.columns.is_empty() && !individual { fail Problem { message: "--select requires scan, sigma or vrl" } }
+    if p.paths.is_empty() { p.paths.push("-") }
+    if seen.contains("--rule-id") && (p.action != .Correlate || !db_format(p.output)) {
+        fail Problem { message: "--rule-id requires correlate with BloodDB output" }
+    }
+    if db_format(p.output) {
+        if p.action != .Sigma && p.action != .VrlRules && p.action != .Correlate {
+            fail Problem { message: "BloodDB output requires sigma, vrl or correlate" }
+        }
+        p.provenance = p.action != .Correlate && p.window_file.is_empty()
+        let paths: Set<str> = Set.new()
+        for path in p.paths {
+            if !paths.insert(path.clone()) { fail Problem { message: "repeated input would duplicate BloodDB keys: $path" } }
+        }
+    }
+    if seen.contains("--vrl-timezone") && !has_vrl(p.remap) {
+        fail Problem { message: "--vrl-timezone requires --vrl or --vrl-filter" }
+    }
+    if seen.contains("--vrl-mode") && !has_vrl(p.remap) {
+        fail Problem { message: "--vrl-mode requires --vrl or --vrl-filter" }
+    }
+    let has_audit = false
+    for path in p.paths {
+        let kind = source(p.input, path)?
+        if kind == .Audit { has_audit = true }
+        if kind == .Parquet && p.parquet_mode == .Native && has_vrl(p.remap) {
+            fail Problem { message: "VRL needs Parquet rows, use --parquet-mode rows or auto" }
+        }
+    }
+    if seen.contains("--audit-timeout") || seen.contains("--audit-max-pending") {
+        if !p.join_audit || !has_audit { fail Problem { message: "audit limits require auditd event mode" } }
+    }
+    if seen.contains("--audit-mode") && !has_audit { fail Problem { message: "--audit-mode requires auditd input" } }
+    p
+}

@@ -1,0 +1,86 @@
+namespace bloodlog
+
+// Store nanoseconds as integers. Fractional auditd timestamps must never go
+// through binary64 or a local-time conversion.
+priv fn epoch_ns(s: str) -> Option<i64> {
+    let dot = s.find(".") ?? s.len()
+    let whole = std.num.parse_u64(s[0..dot]) ?? return .None
+    let ns: u64 = 0
+    if dot == s.len() {
+        let scale: u64 = if dot <= 10 { 1000000000 } else if dot == 13 { 1000000 } else if dot == 16 { 1000 } else if dot == 19 { 1 } else { return .None }
+        if whole > std.i64.MAX.to_u64() / scale { return .None }
+        ns = whole * scale
+    } else {
+        if dot == 0 || dot > 10 || dot + 1 == s.len() || s.len() - dot > 10 { return .None }
+        if whole > 9223372036 { return .None }
+        let fraction = std.num.parse_u64(s[dot + 1..s.len()]) ?? return .None
+        for _ in s.len() - dot - 1..9 { fraction *= 10 }
+        ns = whole * 1000000000 + fraction
+        if ns > std.i64.MAX.to_u64() { return .None }
+    }
+    .Some(ns.to_i64())
+}
+
+priv fn timestamp(s: str) -> Option<i64> {
+    if s.len() >= 20 {
+        let parsed = std.time.parse_rfc3339(s) ?? return .None
+        return .Some(parsed.ns)
+    }
+    epoch_ns(s)
+}
+
+priv fn iso(ns: i64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns }) }
+
+priv fn duration(s: str) -> i64 fails { Problem } {
+    let factor: u64 = if s.ends_with("ms") { 1000000 }
+        else if s.ends_with("s") { 1000000000 }
+        else if s.ends_with("m") { 60000000000 }
+        else if s.ends_with("h") { 3600000000000 }
+        else if s.ends_with("d") { 86400000000000 }
+        else { fail Problem { message: "expected a duration such as 30s or 5m" } }
+    let suffix: u64 = if s.ends_with("ms") { 2 } else { 1 }
+    let n = positive(s[0..s.len() - suffix], "duration", std.i64.MAX.to_u64() / factor)?
+    (n * factor).to_i64()
+}
+
+priv fn event_time(row: std.json.DocNode, key: Option<Field>) -> Option<i64> {
+    if key is .Some(k) { return timestamp(text_field(row, k) ?? return .None) }
+    for name in ["timestamp", "@timestamp", "ts", "time", "UtcTime", "TimeCreated"] {
+        if row.get(name) is .Some(v) {
+            if v.is_object() || v.is_null() { continue }
+            let s = as_text(v)
+            // Sysmon UtcTime has no zone suffix and uses a space separator.
+            if name == "UtcTime" && s.len() >= 19 && s.byte(10) == ' ' {
+                return timestamp("${s[0..10]}T${s[11..s.len()]}Z")
+            }
+            return timestamp(s)
+        }
+    }
+    .None
+}
+
+priv fn bucket_start(ts: i64, size: i64) -> Option<i64> {
+    let remainder = ts % size
+    let delta = if remainder < 0 { remainder + size } else { remainder }
+    if ts < std.i64.MIN + delta { return .None }
+    .Some(ts - delta)
+}
+
+priv fn in_time_range(mut part: Partial, p: Plan, row: std.json.DocNode, mut interval: Option<i64>) -> bool {
+    if p.since.is_none() && p.until.is_none() && p.bucket == 0 { return true }
+    let .Some(t) = event_time(row, p.time_key) else {
+        part.invalid += 1
+        if !p.skip { part.error = "missing or invalid event time (use --time FIELD or --skip-invalid)" }
+        return false
+    }
+    if p.since is .Some(start) { if t < start { return false } }
+    if p.until is .Some(end) { if t >= end { return false } }
+    if p.bucket > 0 {
+        interval = bucket_start(t, p.bucket)
+        if interval.is_none() {
+            part.error = "bucket start outside timestamp range"
+            return false
+        }
+    }
+    true
+}

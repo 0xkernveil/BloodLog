@@ -1,0 +1,10 @@
+title: Successful login following a failure
+id: ad135e87-1d9e-4d10-bad4-ff77d6e7bfed
+level: low
+correlation:
+    type: temporal_ordered
+    rules:
+        - failed_login
+        - f26fef46-5703-4f2d-8c31-fb6712bf097c
+    group-by: [host, user]
+    timespan: 5m

@@ -1,0 +1,89 @@
+namespace bloodlog
+
+// Only observations relevant to this correlation advance event time. The
+// min-heap lives across files and parallel batches. Equal times retain the
+// global input order. No raw event or borrowed JSON view escapes a worker.
+priv struct Reorder {
+    priv pending: Vec<Observation> = []
+    priv highest: i64 = std.i64.MIN
+    priv late: u64 = 0
+    priv peak: u64 = 0
+    priv bytes: u64 = 0
+}
+
+priv fn lower_time(ts: i64, span: i64) -> i64 {
+    if ts < std.i64.MIN + span { std.i64.MIN } else { ts - span }
+}
+
+priv fn precedes(a: Stamp, b: Stamp) -> bool {
+    a.ts < b.ts || (a.ts == b.ts && a.row < b.row)
+}
+
+priv fn heap_charge(o: Observation) -> u64 {
+    // Account for geometric growth of the heap, including its inline slots.
+    2 * std.mem.size_of<Observation>() + o.key.len() + o.value.len() +
+        2 * o.steps.len() * std.mem.size_of<Step>()
+}
+
+priv fn heap_push(mut heap: Reorder, obs: Observation, stamp: Stamp, limit: u64) fails { Problem } {
+    let n = heap_charge(obs)
+    if heap.pending.len() >= limit || n > KEY_BUDGET - heap.bytes {
+        fail Problem { message: "reorder buffer limit exceeded (--max-reorder or 64 MiB)" }
+    }
+    heap.bytes += n
+    let at = heap.pending.len()
+    heap.pending.push(Observation { stamp, key: obs.key.clone(), value: obs.value.clone(),
+        first: obs.first, second: obs.second, last_verified: obs.last_verified, steps: obs.steps.clone() })
+    heap.peak = std.num.max(heap.peak, at + 1)
+    while at > 0 {
+        let parent = (at - 1) / 2
+        if !precedes(heap.pending[at].stamp, heap.pending[parent].stamp) { break }
+        heap.pending.swap(parent, at)
+        at = parent
+    }
+}
+
+priv fn heap_pop(mut heap: Reorder) -> Option<Observation> {
+    let n = heap.pending.len()
+    if n == 0 { return .None }
+    heap.pending.swap(0, n - 1)
+    let obs = heap.pending.try_pop()?
+    heap.bytes -= heap_charge(obs)
+    let at: u64 = 0
+    while at * 2 + 1 < heap.pending.len() {
+        let child = at * 2 + 1
+        if child + 1 < heap.pending.len() && precedes(heap.pending[child + 1].stamp, heap.pending[child].stamp) {
+            child += 1
+        }
+        if !precedes(heap.pending[child].stamp, heap.pending[at].stamp) { break }
+        heap.pending.swap(at, child)
+        at = child
+    }
+    .Some(move obs)
+}
+
+priv fn release_ready(mut state: Reducer, p: Plan, boundary: i64) needs { std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    while !state.reorder.pending.is_empty() && state.reorder.pending[0].stamp.ts <= boundary {
+        let obs = heap_pop(mut state.reorder) ?? break
+        correlate(mut state, p, obs, obs.stamp)?
+    }
+}
+
+priv fn enqueue(mut state: Reducer, p: Plan, obs: Observation, base: u64, offset: u64)
+    needs { std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let now = obs.stamp
+    now.row += base
+    now.file = state.file_index
+    now.record += offset
+    if p.watermark == 0 { return correlate(mut state, p, obs, now)? }
+    if now.ts > state.reorder.highest { state.reorder.highest = now.ts }
+    let boundary = lower_time(state.reorder.highest, p.watermark)
+    if now.ts < boundary {
+        if !p.drop_late { fail Problem { message: "late event before watermark at row ${now.row}" } }
+        state.reorder.late += 1
+        return
+    }
+    release_ready(mut state, p, boundary)?
+    if now.ts == boundary { return correlate(mut state, p, obs, now)? }
+    heap_push(mut state.reorder, obs, now, p.max_reorder)?
+}

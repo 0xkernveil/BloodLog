@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+BLOODLOG_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+export BLOODLOG_ROOT
+if [ ! -x "$BLOODLOG_ROOT/build/bloodlog" ]; then
+    echo 'bloodlog: run make bootstrap && make in the BloodLog checkout' >&2
+    exit 1
+fi
+exec "$BLOODLOG_ROOT/build/bloodlog" "$@"

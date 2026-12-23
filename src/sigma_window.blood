@@ -1,0 +1,186 @@
+namespace bloodlog
+
+// Resolve references before opening any logs. Working with one explicit
+// correlation per pass makes it impossible to silently drop other alerts
+// when a directory of unrelated base rules is supplied.
+priv struct SigmaWindow {
+    priv refs: Vec<u64> = []
+    priv header: str
+}
+
+priv fn resolve_rule(rules: Vec<Rule>, name: str) -> u64 fails { Problem } {
+    if name.is_empty() { fail Problem { message: "empty Sigma reference" } }
+    let index = std.u64.MAX
+    for i in 0..rules.len() {
+        if rules[i].name != name && rules[i].id != name { continue }
+        if index != std.u64.MAX { fail Problem { message: "ambiguous Sigma reference '$name'" } }
+        index = i
+    }
+    if index == std.u64.MAX { fail Problem { message: "unresolved Sigma rule '$name'" } }
+    index
+}
+
+priv fn string_list(d: yaml.Doc, parent: yaml.NodeId, key: str) -> Vec<str> fails { Problem } {
+    let list = required(d, parent, key)?
+    if d.kind(list) != .Seq { fail Problem { message: "expected a list for '$key'" } }
+    let items: Vec<str> = []
+    let current = d.first_child(list)
+    while current is .Some(item) {
+        let s = scalar(d, item)?
+        if s.is_empty() || d.is_null(item) || items.contains(s) { fail Problem { message: "empty or duplicate '$key' item" } }
+        if items.len() >= 256 { fail Problem { message: "at most 256 items in '$key'" } }
+        items.push(move s)
+        current = d.next_child(list, item)
+    }
+    if items.is_empty() { fail Problem { message: "empty '$key' list" } }
+    items
+}
+
+priv fn window_threshold(d: yaml.Doc, section: yaml.NodeId, max_pending: u64, distinct: bool) -> u64 fails { Problem } {
+    let cond = required(d, section, "condition")?
+    let expected: u64 = if distinct { 2 } else { 1 }
+    if d.kind(cond) != .Map || d.pair_count(cond) != expected { fail Problem { message: "expected one count comparison and field for value_count only" } }
+    let op = if d.get(cond, "gt").is_some() { "gt" } else { "gte" }
+    if d.get(cond, op).is_none() { fail Problem { message: "count correlations support gt and gte" } }
+    let n = std.num.parse_u64(scalar(d, required(d, cond, op)?)?) ?? fail Problem { message: "invalid count condition" }
+    if n > max_pending || (op == "gt" && n == max_pending) || (op == "gte" && n == 0) {
+        fail Problem { message: "threshold outside 1..--max-pending" }
+    }
+    if op == "gt" { n + 1 } else { n }
+}
+
+priv fn compile_window(mut p: Plan, text: str) fails { Problem } {
+    let opts = yaml.Options { allow_duplicate_keys: false, max_input_bytes: 4194304, max_depth: 64, max_nodes: 100000 }
+    let d = yaml.parse_all_with(text, opts) ?? fail Problem { message: "invalid correlation YAML" }
+    if d.doc_count() != 1 { fail Problem { message: "expected one correlation document" } }
+    let root = d.doc_root(0) ?? fail Problem { message: "empty Sigma correlation" }
+    let title = scalar(d, required(d, root, "title")?)?
+    if title.is_empty() || d.get(root, "detection").is_some() { fail Problem { message: "expected a named correlation without a detection" } }
+    let taxonomy = optional_string(d, root, "taxonomy")?
+    if !taxonomy.is_empty() && taxonomy != "sigma" { fail Problem { message: "unsupported correlation taxonomy" } }
+    let section = required(d, root, "correlation")?
+    if d.kind(section) != .Map { fail Problem { message: "expected a correlation map" } }
+    let current = d.first_child(section)
+    while current is .Some(k) {
+        let key = scalar(d, k)?
+        let v = d.next_child(section, k) ?? fail Problem { message: "missing correlation option" }
+        match key {
+            "type" | "rules" | "group-by" | "timespan" | "condition" => {}
+            "generate" => if d.as_bool(v) ?? true { fail Problem { message: "generate must be false" } }
+            _ => fail Problem { message: "unsupported correlation option '$key'" }
+        }
+        current = d.next_child(section, v)
+    }
+    let kind = scalar(d, required(d, section, "type")?)?
+    let names = string_list(d, section, "rules")?
+    let indices: Vec<u64> = []
+    for name in names {
+        let index = resolve_rule(p.rules, name)?
+        if indices.contains(index) { fail Problem { message: "two references resolve to the same rule" } }
+        indices.push(index)
+    }
+    if kind == "event_count" || kind == "value_count" {
+        p.threshold = window_threshold(d, section, p.max_pending, kind == "value_count")?
+        if kind == "value_count" {
+            let cond = required(d, section, "condition")?
+            let value = required(d, cond, "field")?
+            if d.is_null(value) || d.kind(value) == .Seq { fail Problem { message: "value_count expects one scalar condition.field" } }
+            p.distinct.push(field(scalar(d, value)?)?)
+        }
+    } else if kind == "temporal_ordered" {
+        if indices.len() < 2 || d.get(section, "condition").is_some() {
+            fail Problem { message: "temporal_ordered needs at least two rules and no condition" }
+        }
+        if p.cooldown > 0 { fail Problem { message: "--cooldown requires a count threshold" } }
+        p.chain_len = indices.len()
+    } else {
+        fail Problem { message: "unsupported Sigma correlation type '$kind'" }
+    }
+    for key in string_list(d, section, "group-by")? { p.groups.push(field(key)?) }
+    let span = scalar(d, required(d, section, "timespan")?)?
+    if span.ends_with("ms") { fail Problem { message: "Sigma timespan units are s, m, h and d" } }
+    p.within = duration(span)?
+    let header = std.bytes.Bytes.new()
+    header.push_str("{\"type\":")
+    std.json.push_str(mut header, kind)
+    let rule_id = optional_string(d, root, "id")?
+    if db_format(p.output) {
+        if rule_id.is_empty() { rule_id = title.clone() }
+        p.correlation_id = rule_id.clone()
+    }
+    attr(mut header, "rule_id", rule_id)
+    attr(mut header, "title", title)
+    attr(mut header, "level", optional_string(d, root, "level")?)
+    if !p.distinct.is_empty() { attr(mut header, "field", p.distinct[0].name) }
+    header.push_str(",\"rules\":[")
+    for i in 0..names.len() {
+        if i > 0 { header.push_byte(',') }
+        std.json.push_str(mut header, names[i])
+    }
+    header.push_byte(']')
+    p.window = .Some(SigmaWindow { refs: move indices, header: header.to_str() ?? "" })
+    p.action = .Correlate
+}
+
+priv fn observe_window(mut part: Partial, p: Plan, window: SigmaWindow, row: std.json.DocNode, mut worker: Worker) {
+    worker.row = part.rows
+    let first = false
+    let second = false
+    let first_verified = false
+    let last_verified = false
+    let steps: Vec<Step> = []
+    for i in 0..window.refs.len() {
+        let rule = p.rules[window.refs[i]]
+        let verified = source_ok(row, rule) ?? continue
+        if p.strict_source && !verified { continue }
+        if !evaluate_rule(row, rule, mut worker) { continue }
+        if p.chain_len > 2 {
+            steps.push(Step { index: i, verified })
+            continue
+        }
+        if i == 0 || p.threshold > 0 {
+            first = true
+            first_verified = first_verified || verified
+            // A row matching several base rules is still a single event.
+            if first_verified && p.threshold > 0 { break }
+        } else {
+            second = true
+            last_verified = verified
+        }
+    }
+    observe_match(mut part, p, row, first, second, first_verified, last_verified, move steps)
+}
+
+// Keep the newest prefix of each length. A newer prefix cannot expire before
+// an older one. Advance from last step to first, so even overlapping rule
+// predicates need one distinct input row per step.
+priv fn advance_chain(mut state: Reducer, p: Plan, obs: Observation, stamp: Stamp, floor: i64)
+    needs { std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let at = obs.steps.len()
+    while at > 0 {
+        at -= 1
+        let step = obs.steps[at]
+        let now = stamp
+        now.verified = step.verified
+        let index = step.index
+        if index == 0 {
+            remember(mut state.history, obs.key, "", now, p)?
+        } else if index + 1 == p.chain_len {
+            if state.history.by_key.get_view(obs.key) is .Some(w) {
+                let prev = w.chains[index - 1].clone()
+                if prev.is_empty() || prev[0].ts < floor { continue }
+                let verified = now.verified
+                for item in prev { verified = verified && item.verified }
+                alert(mut state, p, obs.key, prev[0], now, p.chain_len, "temporal_ordered", verified, prev)?
+            }
+        } else {
+            let _ = state.history.by_key.modify(obs.key) { mut w =>
+                let prior: Vec<Stamp> = if index == 1 { [w.stamps[w.stamps.len() - 1]] } else { w.chains[index - 1].clone() }
+                if !prior.is_empty() && prior[0].ts >= floor {
+                    prior.push(now)
+                    w.chains[index] = move prior
+                }
+            }
+        }
+    }
+}

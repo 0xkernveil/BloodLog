@@ -1,0 +1,38 @@
+namespace bloodlog
+
+test "JSON arrays across every byte boundary" {
+    let input: [u8] = "[\n {\"a\":\n \"Привет\"}, {\"a\": [1,2], \"msg\":\"}]\"}\n]"
+    for i in 0..=input.len() {
+        let r = JsonReader {}
+        let lines = std.bytes.Bytes.new()
+        feed_json(mut r, input[0..i], mut lines, "test")?
+        feed_json(mut r, input[i..input.len()], mut lines, "test")?
+        assert r.phase == .Done
+        assert r.seen == 2
+        let p = scan_part(lines.view_of(), Plan {})
+        assert p.rows == 2 && p.invalid == 0
+    }
+}
+
+test "malformed JSON containers" {
+    for s in ["[{},]", "123", "[[],{}]", "[{}{}]", "{}[]", "[,]", "{bad}", "[{]", "[true]"] {
+        let r = JsonReader {}
+        let lines = std.bytes.Bytes.new()
+        assert (try feed_json(mut r, s, mut lines, "test")).is_err()
+    }
+}
+
+test "CSV multiline quoting and missing columns" {
+    let r = csv.StreamReader.new(csv.Options { strict_quotes: true })
+    let rec = csv.OwnedRecord.new()
+    r.feed("id,msg\r\n1,\"a,\nb\"\"!\"\r\n2\n")
+    r.finish()
+    let _ = r.next_record(mut rec)?
+    let keys = csv_header(rec, "test")?
+    let _ = r.next_record(mut rec)?
+    let lines = std.bytes.Bytes.new()
+    assert csv_line(mut lines, rec, keys)
+    assert lines.to_str()? == "{\"id\":\"1\",\"msg\":\"a,\\nb\\\"!\"}\n"
+    let _ = r.next_record(mut rec)?
+    assert !csv_line(mut lines, rec, keys)
+}

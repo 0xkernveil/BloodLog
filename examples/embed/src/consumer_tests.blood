@@ -1,0 +1,89 @@
+namespace embed
+
+priv const SOURCE: str = r#"title: Failed logins
+name: failures
+id: login
+logsource:
+  service: auth
+detection:
+  hit:
+    kind: failed
+  condition: hit
+"#
+
+test "embedded predicate and event projection" {
+    let matcher = bloodlog.Matcher.compile("data.score>=8")?
+    assert matcher.matches(std.json.Doc.parse(r#"{"data":{"score":9}}"#)?.root())
+    assert !matcher.matches(std.json.Doc.parse(r#"{"data":{}}"#)?.root())
+    assert (try bloodlog.Matcher.compile("(")).is_err()
+    provide { std.sys.Stdio.Capture } {
+        let e = bloodlog.Engine.new(.Events, bloodlog.EngineOptions { predicate: "n=1", select: "n", skip_invalid: true })?
+        e.push("broken\n{\"n\":1,\"other\":true}\n")?
+        e.push("{\"n\":2}")?
+        let stats = bloodlog.Engine.finish(move e)?
+        assert stats.invalid == 1 && stats.rows == 3 && stats.emitted == 1
+        assert std.sys.Stdio.Capture.stdout_text()? == "{\"n\":1}\n"
+    }
+}
+
+test "embedded Sigma and distinct window share compiled selection behavior" {
+    let correlation = r#"title: Multi-host failures
+correlation:
+  type: value_count
+  rules: [failures]
+  group-by: [user]
+  timespan: 20s
+  condition:
+    field: host
+    gte: 2
+"#
+    let row1 = r#"{"ts":10,"user":"ann","host":"a","kind":"failed","logsource":{"service":"auth"}}"#
+    let row2 = r#"{"ts":11,"user":"ann","host":"b","kind":"failed","logsource":{"service":"auth"}}"#
+    provide { std.sys.Stdio.Capture } {
+        let strict = bloodlog.EngineOptions { strict_source: true }
+        let e = bloodlog.Engine.new(.Sigma { rules: SOURCE }, strict)?
+        e.push(row1)?
+        e.push(r#"{"kind":"failed"}"#)?
+        assert bloodlog.Engine.finish(move e)?.detections == 1
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("\"rule_id\":\"login\"")
+        std.sys.Stdio.Capture.clear_stdout()
+        let w = bloodlog.Engine.new(.SigmaWindow { rules: SOURCE, correlation: move correlation }, strict)?
+        w.push(row1)?
+        w.push(row2)?
+        assert bloodlog.Engine.finish(move w)?.detections == 1
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("\"count\":2")
+    }
+}
+
+test "embedded batches keep parent and row identity" {
+    provide { std.sys.Stdio.Capture } {
+        let e = bloodlog.Engine.new(.ProcessTree, bloodlog.EngineOptions {})?
+        e.push(r#"{"ts":1,"pid":20,"ppid":0,"host":"h","exe":"demo"}"#)?
+        std.sys.Stdio.Capture.clear_stdout()
+        e.push(r#"{"ts":2,"pid":21,"ppid":20,"host":"h","exe":"helper"}"#)?
+        let stats = bloodlog.Engine.finish(move e)?
+        assert stats.rows == 2 && stats.emitted == 2
+        let child = std.sys.Stdio.Capture.stdout_text()?
+        assert child.contains("\"node\":2") && child.contains("\"parent\":1")
+    }
+}
+
+test "embedded reorder drains on finish, failed streams cannot be continued" {
+    provide { std.sys.Stdio.Capture } {
+        demo()?
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("\"first_row\":2,\"last_row\":1")
+        std.sys.Stdio.Capture.clear_stdout()
+        let query = bloodlog.Analysis.Sequence { by: "k", first: "stage=1", then: "stage=2", within: "10s" }
+        let s = bloodlog.Engine.new(query, bloodlog.EngineOptions {})?
+        s.push(r#"{"ts":10,"stage":1,"k":2}"#)?
+        s.push(r#"{"ts":11,"stage":2,"k":2}"#)?
+        assert s.stats().detections == 1
+        let late = try { s.push(r#"{"ts":2,"stage":2,"k":2}"#)?; false }
+            catch { bloodlog.Problem { .. } => true, _ => ? }
+        let stopped = try { s.push("{}")?; false }
+            catch { bloodlog.Problem { .. } => true, _ => ? }
+        let closed = try { let _ = bloodlog.Engine.finish(move s)?; false }
+            catch { bloodlog.Problem { .. } => true, _ => ? }
+        assert late && stopped && closed
+    }
+}

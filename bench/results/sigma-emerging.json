@@ -1,0 +1,26 @@
+{
+  "repository": "https://github.com/SigmaHQ/sigma",
+  "revision": "7e5653f48a85fd2e12f79f2ead7451776e49dce0",
+  "folder": "rules-emerging-threats",
+  "static": {
+    "files": 475,
+    "compiled_rules": 475,
+    "rejected_files": 0
+  },
+  "static_bindings": {
+    "known_cdcs": "demo.invalid"
+  },
+  "strict_source": true,
+  "evtx": {
+    "cases": 15,
+    "unique_rules": 15,
+    "expected_exact_count": 10,
+    "expected_at_least_one": 5,
+    "passed": 15,
+    "failed": 0,
+    "records": 21,
+    "hits": 16,
+    "source_verified_hits": 16
+  },
+  "failures": []
+}

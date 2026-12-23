@@ -1,0 +1,18 @@
+title: Lab report export
+id: b234bab1-0ef0-46dd-9346-61bb1e76d0ea
+status: test
+description: Detect the synthetic report exporter in the example process stream.
+logsource:
+  product: windows
+  category: process_creation
+detection:
+  selection:
+    EventID: [1, 4688]
+    Image|endswith: '\report.exe'
+    CommandLine|contains|all:
+      - '--export'
+      - '--json'
+  filter_service:
+    User: 'SYSTEM'
+  condition: selection and not filter_service
+level: low

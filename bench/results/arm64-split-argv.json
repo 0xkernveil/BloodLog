@@ -1,0 +1,50 @@
+{
+  "encoded": {
+    "trace_sha256": "2c9c5286f19a715314e07491703389146ffc07e896f62fa167f321b0c48d67eb",
+    "input_bytes": 91945,
+    "input_records": 39,
+    "logical_events": 5,
+    "verified_arguments_bytes": [
+      [
+        4,
+        10111,
+        4
+      ],
+      [
+        4,
+        11448,
+        4
+      ],
+      [
+        4,
+        10800,
+        4
+      ],
+      [
+        4,
+        10400,
+        4
+      ]
+    ]
+  },
+  "quoted": {
+    "trace_sha256": "05a2c07b4c4dcfab14e063bd5e8fd776cd8394674f0667ef7728c5e9a7a84a9c",
+    "input_bytes": 24637,
+    "input_records": 20,
+    "logical_events": 3,
+    "verified_arguments_bytes": [
+      [
+        4,
+        7200,
+        3800,
+        4
+      ],
+      [
+        4,
+        6201,
+        3800,
+        4
+      ]
+    ]
+  }
+}

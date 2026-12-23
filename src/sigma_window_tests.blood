@@ -1,0 +1,94 @@
+namespace bloodlog
+
+priv const COUNT_RULE: str = r#"title: Count selected events
+id: sample
+correlation:
+  type: event_count
+  timespan: 5s
+  rules: [one, two]
+  group-by: [host]
+  condition: {gt: 1}
+"#
+
+priv fn sample_plan() -> Plan fails { Problem } {
+    let p = Plan { action: .Sigma }
+    load_rules(mut p.rules, SAMPLE_RULE.replace("level: medium", "name: one"))?
+    load_rules(mut p.rules, SAMPLE_RULE.replace("level: medium", "name: two").replace("5e10e83d", "6e10e83d"))?
+    p
+}
+
+test "Sigma count deduplicates rules per row and expires unverified observations" {
+    provide { std.sys.Stdio.Null } {
+        let p = sample_plan()?
+        compile_window(mut p, COUNT_RULE)?
+        plan_fields(mut p)
+        assert p.threshold == 2 && p.action == .Correlate
+        let rows = scan_part(r#"{"ts":10,"host":"h","User":"analyst4"}
+{"ts":15,"host":"h","User":"analyst4","logsource":{"product":"windows","category":"process_creation"}}
+{"ts":16,"host":"h","User":"analyst4","logsource":{"product":"windows","category":"process_creation"}}"#, p)
+        assert rows.observations.len() == 3
+        let state = Reducer { writer: start(p) }
+        merge_part(mut state, p, rows, "test", 0)?
+        assert state.detections == 2
+        let output = state.writer.buffer.to_str()?
+        assert output.contains(r#""source_verified":false,"group":{"host":"h"},"count":2,"first_row":1,"last_row":2"#)
+        assert output.contains(r#""source_verified":true,"group":{"host":"h"},"count":2,"first_row":2,"last_row":3"#)
+    }
+}
+
+test "Sigma reference and unsupported correlation options fail before scanning" {
+    for doc in [COUNT_RULE.replace("one, two", "one, unknown"),
+                COUNT_RULE.replace("one, two", "one, one"),
+                COUNT_RULE.replace("event_count", "value_count"),
+                COUNT_RULE.replace("event_count", "temporal_ordered"),
+                COUNT_RULE.replace("group-by: [host]", "aliases: {}"),
+                COUNT_RULE.replace("gt: 1", "lt: 2"), COUNT_RULE.replace("5s", "5ms"),
+                COUNT_RULE.replace("5s", "5s\n  generate: true"),
+                COUNT_RULE.replace("gt: 1", "gte: 0")] {
+        let p = sample_plan()?
+        assert (try compile_window(mut p, doc)).is_err()
+    }
+    let p = sample_plan()?
+    load_rules(mut p.rules, SAMPLE_RULE.replace("level: medium", "name: one"))?
+    assert (try compile_window(mut p, COUNT_RULE)).is_err()
+}
+
+test "value_count expires occurrences independently and ignores missing or compound values" {
+    provide { std.sys.Stdio.Null } {
+        let p = sample_plan()?
+        compile_window(mut p, COUNT_RULE.replace("event_count", "value_count").replace("gt: 1", "field: target, gt: 1"))?
+        let part = scan_part(r#"{"ts":1,"host":"h","User":"analyst4","target":"a"}
+{"ts":3,"host":"h","User":"analyst4","target":"\u0061"}
+{"ts":4,"host":"h","User":"analyst4","target":"b"}
+{"ts":7,"host":"h","User":"analyst4","target":"b"}
+{"ts":9,"host":"h","User":"analyst4","target":"b"}
+{"ts":9,"host":"h","User":"analyst4","target":["z"]}
+{"ts":9,"host":"h","User":"analyst4"}"#, p)
+        let r = Reducer { writer: start(p) }
+        merge_part(mut r, p, part, "file", 0)?
+        assert r.unkeyed == 2 && r.detections == 2
+        assert r.writer.buffer.to_str()?.contains(r#""first_row":2,"last_row":4"#)
+        expire(mut r.history, std.i64.MAX)
+        assert r.history.bytes == 0
+    }
+}
+
+test "three overlapping Sigma steps need distinct events" {
+    provide { std.sys.Stdio.Null } {
+        let p = sample_plan()?
+        load_rules(mut p.rules, SAMPLE_RULE.replace("level: medium", "name: three").replace("5e10e83d", "7e10e83d"))?
+        compile_window(mut p, COUNT_RULE.replace("event_count", "temporal_ordered")
+            .replace("one, two", "one, two, three").replace("  condition: {gt: 1}", ""))?
+        let r = Reducer { writer: start(p) }
+        let rows = scan_part(r#"{"ts":1,"host":"h","User":"analyst4"}
+{"ts":2,"host":"h","User":"analyst4"}
+{"ts":3,"host":"h","User":"analyst4"}
+{"ts":4,"host":"h","User":"analyst4"}"#, p)
+        merge_part(mut r, p, rows, "test", 0)?
+        assert r.detections == 2
+        let text = r.writer.buffer.to_str()?
+        assert text.contains(r#""rows":[1,2,3]"#) && text.contains(r#""rows":[2,3,4]"#)
+        expire(mut r.history, std.i64.MAX)
+        assert r.history.bytes == 0
+    }
+}

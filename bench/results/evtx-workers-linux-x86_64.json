@@ -1,0 +1,40 @@
+{
+  "system": "Linux",
+  "machine": "x86_64",
+  "kernel": "6.18.58.1-microsoft-standard-WSL2",
+  "rayon_num_threads": 9,
+  "input_sha256": "b3f8498d8a99740f7381518fd332cbb67c0bfed0a5b4320d407e485b3ee682fb",
+  "binary_sha256": "730e708d284b1681b95805ff2ada7b8a26c15d8eefd2eed3d98b4e00826b3b23",
+  "module_sha256": "4abf5f2c256e70f5ac47164b542259dce3901d0f0ba13a3e58a573f10ff8fb86",
+  "cases": [
+    {
+      "jobs": 1,
+      "producer_seen": true,
+      "observed_chunk_workers": [],
+      "rows": 62031,
+      "max_partitions": 1
+    },
+    {
+      "jobs": 2,
+      "producer_seen": true,
+      "observed_chunk_workers": [
+        "evtx-chunk-0",
+        "evtx-chunk-1"
+      ],
+      "rows": 62031,
+      "max_partitions": 2
+    },
+    {
+      "jobs": 4,
+      "producer_seen": true,
+      "observed_chunk_workers": [
+        "evtx-chunk-0",
+        "evtx-chunk-1",
+        "evtx-chunk-2",
+        "evtx-chunk-3"
+      ],
+      "rows": 62031,
+      "max_partitions": 4
+    }
+  ]
+}

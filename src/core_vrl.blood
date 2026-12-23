@@ -1,0 +1,59 @@
+namespace bloodlog
+
+/// Wire this capability only at a host that opts into the native VRL module.
+pub bundle VrlRuntime = { VrlHost }
+
+/// Read-only VRL detector supplied by a trusted caller.
+pub struct InlineRule {
+    pub id: str
+    pub code: str
+}
+
+/// Explicit path to a trusted BloodLog distribution containing
+/// build/libbloodlog_vrl. Only inline source is accepted by this API.
+pub struct VrlProgram {
+    pub root: str
+    pub timezone: str = "UTC"
+    pub remap: str = ""
+    pub predicate: str = ""
+    pub rules: Vec<InlineRule> = []
+}
+
+priv fn inline_vrl(mut p: Plan, program: VrlProgram) fails { Problem } {
+    if !program.rules.is_empty() && p.action != .Scan {
+        fail Problem { message: "VRL detectors require an Events pipeline" }
+    }
+    let cfg = RemapOptions { timezone: program.timezone.clone() }
+    if !program.remap.is_empty() { cfg.stages.push(VrlSource { name: "<remap>", expression: program.remap.clone() }) }
+    if !program.predicate.is_empty() { cfg.predicate = VrlSource { name: "<filter>", expression: program.predicate.clone() } }
+    let seen: Set<str> = Set.new()
+    for rule in program.rules {
+        if rule.id.is_empty() || rule.code.is_empty() || !seen.insert(rule.id.clone()) {
+            fail Problem { message: "provide nonempty VRL programs with distinct IDs" }
+        }
+        cfg.rules.push(VrlSource { name: rule.id.clone(), expression: rule.code.clone() })
+    }
+    if !has_vrl(cfg) { fail Problem { message: "empty VRL program" } }
+    if !cfg.rules.is_empty() { p.action = .VrlRules }
+    p.remap = move cfg
+}
+
+/// Compile VRL once, pull complete batches until None, then drain the engine.
+/// The handle cannot escape the call, including on a failed pull or output.
+/// No subprocess, CLI arguments or environment variable are required.
+pub fn Engine.run_vrl(move e: Engine, program: VrlProgram, next: || -> Option<str> fails E) -> RunStats
+    needs { VrlRuntime, std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError, E } {
+    if e.failed || e.offset > 0 { fail Problem { message: "start VRL with a fresh engine" } }
+    inline_vrl(mut e.plan, program)?
+    let vrl = open_vrl_at(e.plan.remap, program.root)?
+    defer { close_vrl(vrl) }
+    let _ = compile_vrl(vrl, e.plan.remap, false, mut e.plan.native)?
+    e.plan.vrl = vrl
+    while next()? is .Some(bytes) {
+        begin_batch(mut e, bytes.len())?
+        let part = scan_partition(bytes, e.plan, .Lines)
+        complete_batch(mut e, move part)?
+    }
+    e.plan.vrl = Vrl {}
+    Engine.finish(move e)?
+}

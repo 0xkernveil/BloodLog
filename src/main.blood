@@ -1,0 +1,101 @@
+namespace bloodlog
+
+priv const VERSION: str = "BloodLog 0.2.0"
+priv const HELP: str = r#"BloodLog · stream and investigate local event logs
+
+  bloodlog [scan|count] [OPTIONS] [FILE ...]    default input is stdin (-)
+
+  bloodlog query 'SELECT host, count(*) FROM logs GROUP BY host ORDER BY count DESC LIMIT 10' FILE
+  bloodlog vrl-check [PATH ...] [-r RULES] [--vrl-filter PREDICATE.vrl]
+  bloodlog vrl -r RULE.vrl|DIR [-r ...] [OPTIONS] [FILE ...]    independent read-only rules
+  bloodlog sigma-check PATH ...                  compile YAML files or directories
+  bloodlog sigma-check --correlation WINDOW.yml BASE.yml ...
+  bloodlog sigma --rule FILE.yml [--correlation WINDOW.yml] [--strict-source] [OPTIONS] [FILE ...]
+
+  bloodlog correlate --by FIELDS --within DURATION --first EXPR --then EXPR [FILE ...]
+  bloodlog correlate --by FIELDS --within DURATION --threshold N [--where EXPR] [FILE ...]
+  bloodlog tree [--format tree|ndjson|json|html] [FILE ...]
+
+      --time FIELD        event time field (default timestamp, @timestamp, ts, time, UtcTime, TimeCreated)
+      --since TIME        inclusive RFC 3339 or epoch lower bound
+      --until TIME        exclusive upper bound
+      --max-pending N     limit active observations (default 1000000)
+      --watermark SPAN    allow this much disorder before correlation, e.g. 5s
+      --late fail|drop    handle records older than the watermark (default fail)
+      --max-reorder N     maximum buffered observations (default 100000, also 64 MiB)
+      --cooldown SPAN     suppress repeated threshold hits per key for this interval
+  -r, --rule PATH         Sigma YAML or, with vrl, a .vrl file or directory (repeatable)
+      --correlation FILE  Sigma event_count, value_count or temporal_ordered
+      --define NAME=VALUE literal for a Sigma |expand placeholder (repeatable)
+      --strict-source     require matching logsource fields on each event
+      --sigma-mode MODE   auto (source, EventID and literal indexes) or linear
+      --vrl FILE          remap each decoded event, repeat in order (make vrl)
+      --vrl-expr CODE     inline remap, may be mixed with --vrl in order
+      --vrl-filter FILE   read-only VRL predicate after remapping, before --where
+      --vrl-filter-expr CODE  inline read-only VRL predicate
+      --vrl-timezone TZ   default VRL time zone, e.g. Europe/Moscow (default UTC)
+      --vrl-mode MODE     auto (default) or runtime to disable predicate optimization
+  -i, --input TYPE        auto, ndjson, json, csv, raw, syslog, auditd, parquet, evtx
+                          make evtx for Windows logs, make parquet for full Arrow support
+      --audit-mode MODE   assemble audit events (event, default) or read each line (line)
+      --audit-timeout D   audit event-time wait (default 2s, per file)
+      --audit-max-pending N  bound active audit events (default 4096, also 64 MiB)
+      --parquet-mode MODE  auto, native (flat physical counts) or rows (Arrow)
+  -w, --where EXPR        e.g. 'EventID=1 and Image endswith .exe'
+  -s, --select FIELDS     comma-separated fields, including nested.name
+      --group-by FIELDS   count by one or more keys, in first-seen order
+      --bucket DURATION   group by UTC time intervals, optionally with --group-by
+      --top N             largest grouped counts, ties in first-seen order
+      --limit N           limit emitted results, still validate the input
+  -j, --threads N         up to N ordered partitions per batch (1–32)
+  -o, --output FILE       create on success only, refuse to overwrite
+  -f, --format TYPE       ndjson (default), json, html
+      --max-keys N        fail on excess keys, default 100000
+      --skip-invalid      skip malformed line records and VRL row errors, report totals
+      --stats             emit JSON counters on stderr
+      --with-source       include input path, local record and global row (scan, sigma, vrl)
+      --format blooddb     JSONL documents for import --id-field id (detections or correlations)
+      --format blooddb-batch  put operations for batch on stdin
+      --rule-id ID        stable key for an ad hoc correlate query in BloodDB output
+      --version           show version
+"#
+
+priv fn run(args: Vec<str>) needs { EvtxHost, VrlHost, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Problem, std.sys.IoError } {
+    if args.len() > 0 {
+        if args[0] == "--help" || args[0] == "-h" { return std.sys.Stdio.write_out(HELP)? }
+        if args[0] == "--version" { return std.sys.Stdio.write_out("$VERSION\n")? }
+    }
+    let p = options(args)?
+    if p.action == .VrlRules { expand_vrl_rules(mut p.remap)? }
+    read_rules(mut p)?
+    prepare_plan(mut p)?
+    let vrl = open_vrl(p.remap)?
+    defer { close_vrl(vrl) }
+    if vrl.plan != 0 { let _ = compile_vrl(vrl, p.remap, false, mut p.native)? }
+    p.vrl = vrl
+    let stats = if p.destination.is_empty() || p.destination == "-" { execute(p)? } else { export_to(p, p.destination)? }
+    if !stats.is_empty() { std.sys.Stdio.eprintln(stats) }
+}
+
+pub fn main() -> u8 {
+    provide { EvtxHost, VrlHost, std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        try {
+            let args = std.os.args()
+            if !args.is_empty() && args[0] == "sigma-check" { check_rules(args)? }
+            else if !args.is_empty() && args[0] == "vrl-check" { check_vrl(args)? }
+            else {
+                run(args)?
+                0
+            }
+        } catch {
+            Problem { message } => {
+                std.sys.Stdio.eprintln("bloodlog: $message")
+                2
+            }
+            std.sys.IoError { kind, path } => {
+                std.sys.Stdio.eprintln("bloodlog: $path: $kind")
+                1
+            }
+        }
+    }
+}

@@ -1,0 +1,13 @@
+# Flatten an envelope produced by the synthetic process collector.
+payload = object!(parse_json!(.message))
+. = {
+    "timestamp": parse_timestamp!(.time, format: "%+"),
+    "host": downcase!(.computer),
+    "EventID": to_int!(payload.event_id),
+    "Image": string!(payload.image),
+    "ProcessId": to_int!(payload.pid),
+    "ParentProcessId": to_int!(payload.ppid),
+    "User": string!(payload.user),
+    "CommandLine": string(payload.cmd) ?? "",
+    "logsource": {"product": "windows", "category": "process_creation"}
+}

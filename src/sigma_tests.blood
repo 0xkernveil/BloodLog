@@ -1,0 +1,155 @@
+namespace bloodlog
+
+priv fn load_rules(mut rules: Vec<Rule>, text: str) fails { Problem } {
+    let bindings: Vec<Binding> = []
+    load_bound_rules(mut rules, text, bindings)?
+}
+
+priv const SAMPLE_RULE: str = r#"title: Lab process launch
+id: 5e10e83d-b3c6-437c-9a26-8a9085cf905e
+level: medium
+logsource:
+  product: windows
+  category: process_creation
+detection:
+  selection_proc:
+    EventID: [1, 4688]
+    Image|endswith: '\demo.exe'
+    CommandLine|contains|all: ['--a', '--b']
+  selection_alt:
+    User: 'analyst?'
+  filter:
+    User: 'robot'
+  condition: (1 of selection_*) and not filter
+"#
+
+test "Sigma map, list, wildcard and condition evaluation" {
+    let rules: Vec<Rule> = []
+    load_rules(mut rules, SAMPLE_RULE)?
+    assert rules.len() == 1
+    let hit = std.json.Doc.parse(r#"{"EventID":1,"Image":"C:\\Demo.exe","CommandLine":"--a --B","User":"bob"}"#)?
+    assert rule_matches(hit.root(), rules[0])
+    let miss = std.json.Doc.parse(r#"{"EventID":1,"Image":"C:\\Demo.exe","CommandLine":"--a --B","User":"robot"}"#)?
+    assert !rule_matches(miss.root(), rules[0])
+    let alt = std.json.Doc.parse(r#"{"User":"analyst4","logsource":{"product":"linux"}}"#)?
+    assert rule_matches(alt.root(), rules[0])
+    assert source_ok(alt.root(), rules[0]).is_none()
+    assert !(source_ok(hit.root(), rules[0]) ?? true)
+}
+
+test "Sigma rejects unrecognized syntax instead of broadening a predicate" {
+    for s in ["Image|base64", "Image|re|contains", "Image|unknown"] {
+        let rules: Vec<Rule> = []
+        assert (try load_rules(mut rules, SAMPLE_RULE.replace("Image|endswith", s))).is_err()
+    }
+    let rules: Vec<Rule> = []
+    assert (try load_rules(mut rules, SAMPLE_RULE.replace("not filter", "not typo"))).is_err()
+    assert (try load_rules(mut rules, SAMPLE_RULE.replace("level: medium", "level: high\nlevel: low"))).is_err()
+}
+
+test "multiple rules emit stable per-rule evidence while counting an event once" {
+    let p = Plan { action: .Sigma }
+    load_rules(mut p.rules, SAMPLE_RULE)?
+    load_rules(mut p.rules, SAMPLE_RULE.replace("Lab process launch", "Second"))?
+    let input = r#"{"User":"analyst4","logsource":{"product":"windows","category":"process_creation"}}
+{"User":"analyst1"}
+{"User":"analyst2","logsource":{"product":"linux"}}"#
+    let rows = scan_part(input, p)
+    assert rows.matched == 2 && rows.detections == 4 && rows.hits.len() == 4
+    assert rows.hits[0].verified && !rows.hits[2].verified
+    p.strict_source = true
+    let strict = scan_part(input, p)
+    assert strict.matched == 1 && strict.detections == 2
+}
+
+test "Sigma special wildcards and lists of maps" {
+    let text = r#"title: Special characters
+logsource: {}
+detection:
+  s:
+    - literal: 'dir\*'
+      absent|exists: false
+    - path: 'C:\\*\foo?.exe'
+      sample|re: '^item[0-9]+'
+  condition: all of them
+"#
+    let rules: Vec<Rule> = []
+    load_rules(mut rules, text)?
+    assert rule_matches(std.json.Doc.parse(r#"{"literal":"dir*"}"#)?.root(), rules[0])
+    assert !rule_matches(std.json.Doc.parse(r#"{"literal":"dir2"}"#)?.root(), rules[0])
+    assert rule_matches(std.json.Doc.parse(r#"{"path":"C:\\Folder\\Foo2.exe","sample":"item9"}"#)?.root(), rules[0])
+}
+
+test "routing cache exact dotted overrides and event predicates" {
+    let p = Plan { action: .Sigma, strict_source: true }
+    load_rules(mut p.rules, SAMPLE_RULE)?
+    let rows = scan_part(r#"{"logsource":{"product":"windows","category":"process_creation"},"User":"analyst4"}
+{"logsource":{"product":"windows","category":"process_creation"},"User":"robot"}
+{"logsource":{"product":"windows","category":"process_creation"},"logsource.product":"linux","User":"analyst4"}
+{"logsource":{"product":"windows","category":"process_creation"},"User":"analyst5"}"#, p)
+    assert rows.detections == 2 && rows.matched == 2
+}
+
+test "one event can carry a specific and general category but not a conflicting product" {
+    let p = Plan { action: .Sigma, strict_source: true }
+    for label in ["registry_set", "registry_event", "registry_delete"] {
+        load_rules(mut p.rules, SAMPLE_RULE.replace("process_creation", label))?
+    }
+    let part = scan_part(r#"{"logsource":{"product":"windows","category":["registry_set","registry_event"]},"User":"analyst4"}
+{"logsource":{"product":"linux","category":["registry_set","registry_event"]},"User":"analyst4"}
+{"logsource":{"product":"windows","category":[]},"User":"analyst4"}"#, p)
+    assert part.detections == 2 && part.matched == 1
+}
+
+priv fn rule_matches(row: std.json.DocNode, rule: Rule) -> bool {
+    let worker = Worker {}
+    evaluate_rule(row, rule, mut worker)
+}
+
+test "prepared Sigma fields retain scalar, null, missing and array behavior" {
+    let p = Plan { action: .Sigma }
+    load_rules(mut p.rules, SAMPLE_RULE)?
+    load_rules(mut p.rules, SAMPLE_RULE.replace("Lab process launch", "Other"))?
+    let data = r#"{"Image":"C:\\Demo.exe","EventID":1,"CommandLine":"--a --b"}
+{"Image":"C:\\Demo.exe","EventID":1,"CommandLine":null}
+{"Image":"C:\\Demo.exe","EventID":1}
+{"Image":"C:\\Demo.exe","EventID":1,"CommandLine":["--A","--B"]}"#
+    let plain = scan_part(data, p)
+    plan_fields(mut p)
+    assert p.slots > 0
+    let cached = scan_part(data, p)
+    assert plain.data.to_str()? == cached.data.to_str()?
+    assert plain.detections == 4 && plain.detections == cached.detections
+}
+
+test "literal hints reject optional expression grammar and handle escapes" {
+    assert required_literal(r#"(?is)^foo.*bar\.exe$"#) == "bar.exe"
+    assert required_literal(r#"^alpha\?omega.+x$"#) == "alpha?omega"
+    for expr in ["a.", "foo|bar", "foox?", "((?i)xyz)", "foo[A-Z]", "abc{2}", "xyz*", "привет", r#"\d123"#] {
+        assert required_literal(expr).is_empty()
+    }
+}
+
+test "trigrams preserve all positive substrings of short and extended fields" {
+    let data = "one☃two:é:тест"
+    for wide in [false, true] {
+        let grams = Trigrams {}
+        if wide { grams.large = Vec.filled(1024, 0) }
+        add_grams(mut grams, data)
+        for needle in ["", ":", "one", "☃two", "é:тест", "one☃two:é:тест"] {
+            assert possible_grams(grams, grams_for(needle))
+        }
+        assert !possible_grams(grams, grams_for("ZZZ"))
+    }
+}
+
+test "candidate proof covers unbounded disjunction, negation and event IDs" {
+    for condition in ["selection_proc and not filter", "not selection_proc", "1 of selection_*"] {
+        let rules: Vec<Rule> = []
+        load_rules(mut rules, SAMPLE_RULE.replace("(1 of selection_*) and not filter", condition))?
+        let proof = necessary(rules[0])
+        if condition == "selection_proc and not filter" {
+            assert proof.ids.len() == 2 && proof.ids.contains("1") && proof.ids.contains("4688")
+        } else { assert proof.ids.is_empty() }
+    }
+}

@@ -1,0 +1,56 @@
+namespace bloodlog
+
+test "ordered partitions, no trailing newline, blank lines, bad data" {
+    let p = options(["--where", "a=1", "--skip-invalid", "--select", "a"] )?
+    let input = "{\"a\":1}\r\n\n{\"a\":2}\nbad\n{\"a\":1}"
+    let part = scan_part(input, p)
+    assert part.lines == 5 && part.rows == 4 && part.matched == 2 && part.invalid == 1
+    assert part.data.to_str()? == "{\"a\":1}\n{\"a\":1}\n"
+    let bytes: [u8] = input
+    for jobs in 1..=16 {
+        let result = std.bytes.Bytes.new()
+        for span in split_batch(bytes, jobs) {
+            let one = scan_part(bytes[span.lo..span.hi], p)
+            result.push_bytes(one.data.view_of())
+        }
+        assert result.to_str()? == part.data.to_str()?
+    }
+}
+
+test "parallel query via command entry" {
+    provide { EvtxHost, VrlHost, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Stdio.Null } {
+        let p = options(["count", "-j", "3"])?
+        let state = Reducer { writer: start(p) }
+        let bytes = std.bytes.Bytes.new()
+        for _ in 0..5000 { bytes.push_str("{\"a\":42}\n") }
+        let offset: u64 = 0
+        batch(mut state, p, bytes.view_of(), "test", mut offset)?
+        assert state.matched == 5000 && offset == 5000
+        assert state.widest == 3
+        run(["--help"])?
+    }
+}
+
+test "group strings use decoded content, unsigned comparisons retain all bits" {
+    let rows = scan_part(r#"{"s":"\u0061","n":18446744073709551615}
+{"s":"a","n":18446744073709551614}"#, options(["--group-by","s"])?)
+    assert rows.groups.len() == 1
+    assert rows.groups.get(r#"{"s":"a"}"#)? == 2
+    assert compare_number("18446744073709551615", "18446744073709551614", .Gt)
+    assert !compare_number("18446744073709551615", "18446744073709551614", .Le)
+}
+
+test "time buckets floor dates before and after the epoch and enforce a key budget" {
+    assert (bucket_start(-1, 1000) ?? 0) == -1000
+    assert (bucket_start(-1000, 1000) ?? 0) == -1000
+    assert (bucket_start(1999, 1000) ?? 0) == 1000
+    assert bucket_start(std.i64.MIN, 1000).is_none()
+    let plan = options(["--bucket", "1m", "--group-by", "host"])?
+    let part = scan_part(r#"{"host":"a","ts":59}
+{"host":"a","ts":60}
+{"host":"a","ts":"1970-01-01T01:00:40+01:00"}"#, plan)
+    assert part.groups.len() == 2 && part.rows == 3
+    let used = KEY_BUDGET
+    assert !add_group(mut part.groups, mut used, "other", 1, 20)
+    assert (try options(["--bucket", "5m", "--group-by", "bucket"])).is_err()
+}

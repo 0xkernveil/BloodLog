@@ -1,0 +1,95 @@
+namespace bloodlog
+
+// Keep the report portable. Event data only reaches escaped text nodes,
+// never attributes, scripts, styles or links.
+priv const HTML_START: str = r#"<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>BloodLog · Local report</title>
+<style>
+:root{color-scheme:light dark;--paper:#fcfcfa;--ink:#1e2428;--dim:#58656c;--rule:#d8dfe0;--accent:#a11c3a;--soft:#f1f3f2}
+@media(prefers-color-scheme:dark){:root{--paper:#121719;--ink:#f3f3ee;--dim:#acb8bb;--rule:#384247;--accent:#ff8ca0;--soft:#1d2529}}
+*{box-sizing:border-box}
+body{background:var(--paper);color:var(--ink);font:15px/1.5 system-ui,sans-serif;margin:0 auto;padding:32px clamp(16px,5vw,64px);max-width:1260px}
+header,footer,.fields{display:flex;align-items:baseline;gap:12px 24px;flex-wrap:wrap}
+header{border-bottom:2px solid currentColor;padding-bottom:18px}
+header strong{font-size:21px;letter-spacing:-.7px}b,a,summary{color:var(--accent)}
+h1{font-size:17px;font-weight:450;margin:0}a{margin-left:auto;text-underline-offset:4px}
+article{display:grid;grid-template-columns:52px minmax(0,1fr);gap:10px;border-bottom:1px solid var(--rule);padding:19px 0}
+.fields{margin:0 0 12px;gap:12px 28px}.fields:empty{margin:0}
+.fields>div{max-width:100%;min-width:0}dt,.index,footer{color:var(--dim);font-size:13px}
+dd,code,.index,.total{font:13px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace}
+dd{margin:2px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:isolate}
+dd.emphasis{font-weight:700;color:var(--accent)}summary,a{font-size:13px;cursor:pointer;width:fit-content}
+details[open] summary{margin-bottom:8px}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:34em;overflow:auto;tab-size:2;margin:0;padding:16px;background:var(--soft);border-radius:7px}
+footer{padding-top:24px}.total{display:block;color:var(--ink);font-size:21px;margin-bottom:1px}
+footer a{align-self:center}.empty{padding:32px 0;border-bottom:1px solid var(--rule)}
+@media(max-width:550px){body{padding-top:18px}article{display:block}.index{display:block;margin-bottom:8px}h1{order:3;flex-basis:100%}.fields{gap:10px 18px}}
+@media print{body{padding:0}a{display:none}article{break-inside:avoid}pre{max-height:none;overflow:visible}}
+</style></head>
+<body><header id="top"><strong><b>Blood</b>Log</strong><h1>"#
+
+priv fn html_header(mut b: std.bytes.Bytes, p: Plan) {
+    b.push_str(HTML_START)
+    b.push_str(match p.action {
+        .Scan => "Events"
+        .Count => "Event count"
+        .Group => if p.bucket > 0 { "Time buckets" } else { "Grouped events" }
+        .Sigma => "Sigma matches"
+        .VrlRules => "VRL matches"
+        .Tree => "Process lineage"
+        .Correlate => if p.window.is_some() { "Sigma correlations" } else { "Time correlations" }
+    })
+    b.push_str(r#"</h1><a href='#totals'>Summary ↓</a></header><main>"#)
+}
+
+priv fn html_fields(mut b: std.bytes.Bytes, row: std.json.DocNode, nested: bool, mut displayed: u64) {
+    let it = row.fields()
+    while it.next(row) is .Some(item) {
+        if displayed >= 14 { break }
+        let v = item.value
+        if !nested && v.is_object() && (item.key_eq("group") || item.key_eq("event") || item.key_eq("source")) {
+            html_fields(mut b, v, true, mut displayed)
+            continue
+        }
+        if item.key().len() > 80 || v.raw_bytes().len() > 320 || v.is_object() || v.is_array() || item.key_eq("raw") { continue }
+        b.push_str("<div><dt>")
+        html_escape(mut b, item.key())
+        let strong = item.key_eq("count") || item.key_eq("level") || item.key_eq("EventID") || item.key_eq("link")
+        b.push_str(if strong { "</dt><dd class=\"emphasis\">" } else { "</dt><dd>" })
+        if v.as_str_bytes() is .Some(s) {
+            if s.len() > 0 { html_escape(mut b, s) } else { b.push_str("&quot;&quot;") }
+        } else { html_escape(mut b, v.raw_bytes()) }
+        b.push_str("</dd></div>")
+        displayed += 1
+    }
+}
+
+priv fn html_record(mut b: std.bytes.Bytes, index: u64, raw: [u8]) {
+    b.push_str("<article><span class=\"index\">#$index</span><div><dl class=\"fields\">")
+    let shown: u64 = 0
+    if (try std.json.Doc.parse_bytes(raw)) is .Ok(doc) {
+        html_fields(mut b, doc.root(), false, mut shown)
+    }
+    b.push_str(if shown == 0 { "</dl><details open>" } else { "</dl><details>" })
+    b.push_str("<summary>Full JSON</summary><pre><code>")
+    html_escape(mut b, raw)
+    b.push_str("</code></pre></details></div></article>\n")
+}
+
+priv fn html_number(mut b: std.bytes.Bytes, label: str, amount: u64) {
+    b.push_str("<div><span class=\"total\">$amount</span>$label</div>")
+}
+
+priv fn html_footer(mut w: Writer, rows: u64, matched: u64, detections: u64, invalid: u64, unkeyed: u64) {
+    if w.emitted == 0 { w.buffer.push_str("<div class=\"empty\">No results</div>") }
+    w.buffer.push_str("</main><footer id=\"totals\">")
+    html_number(mut w.buffer, "Rows read", rows)
+    html_number(mut w.buffer, "Rows matched", matched)
+    if detections > 0 { html_number(mut w.buffer, "Detections", detections) }
+    html_number(mut w.buffer, "Results shown", w.emitted)
+    if invalid > 0 { html_number(mut w.buffer, "Invalid rows", invalid) }
+    if unkeyed > 0 { html_number(mut w.buffer, "Unkeyed rows", unkeyed) }
+    w.buffer.push_str("<a href=\"#top\">Top ↑</a></footer></body></html>\n")
+}

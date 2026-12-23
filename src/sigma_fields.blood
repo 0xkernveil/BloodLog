@@ -1,0 +1,127 @@
+namespace bloodlog
+
+// Case-insensitive string tests dominate most rule packs. Resolve the
+// field once per event, even when hundreds of rules inspect it. Missing
+// values are also cached. Other semantics always take the generic path.
+priv struct PreparedText {
+    priv row: u64 = 0
+    priv lower: Option<str> = .None
+    priv ascii: bool = true
+    priv generic: bool = false
+    priv grams: Trigrams = Trigrams {}
+}
+
+priv struct Worker {
+    priv keywords: KeywordCache = KeywordCache {}
+    priv routing: Vec<Routing> = []
+    priv text: Vec<PreparedText> = []
+    priv row: u64 = 0
+}
+
+priv fn can_prepare(req: Requirement, indexed: bool) -> bool {
+    for p in req.tests {
+        if p.unbound || p.reference.is_some() || (p.windash && !indexed) || !p.insensitive || !p.offsets.is_empty() { return false }
+        if !(p.op == .Eq || p.op == .Ne || p.op == .Has || p.op == .Prefix || p.op == .Suffix) { return false }
+    }
+    !req.tests.is_empty()
+}
+
+priv fn slot_key(req: Requirement) -> str {
+    let name = req.tests[0].key.name
+    if req.tests[0].windash { "-$name" } else { "=$name" }
+}
+
+// Bound worker memory independently of the size and ordering of the pack.
+// Allocate hot fields first so earlier one-off rules can't displace them.
+priv fn frequent_fields(p: Plan) -> Map<str, u64> {
+    let counts: Map<str, u64> = Map.new()
+    for rule in p.rules {
+        for sel in rule.selections {
+            for alt in sel.alternatives {
+                for req in alt.fields {
+                    if req.tests.is_empty() || req.tests[0].unbound { continue }
+                    let name = slot_key(req)
+                    if !counts.modify(name, { mut n => n += req.tests.len() }) { counts.insert(move name, req.tests.len()) }
+                }
+            }
+        }
+    }
+    let order = group_order(counts, .Desc)
+    let names = counts.keys_view()
+    let ids: Map<str, u64> = Map.new()
+    for entry in order {
+        if ids.len() == 256 { break }
+        let next = ids.len()
+        ids.insert(names[entry.index].clone(), next)
+    }
+    ids
+}
+
+priv fn plan_fields(mut p: Plan) {
+    if p.rules.len() < 2 { return }
+    let indexed = p.sigma_index && p.action == .Sigma
+    let ids: Map<str, u64> = if indexed { frequent_fields(p) } else { Map.new() }
+    for rule in mut p.rules {
+        for sel in mut rule.selections {
+            for alt in mut sel.alternatives {
+                for req in mut alt.fields {
+                    if indexed {
+                        for pred in mut req.tests {
+                            if pred.op == .Has && pred.insensitive && !(pred.windash && pred.unbound) && pred.reference.is_none() && pred.offsets.is_empty() {
+                                pred.grams = grams_for(pred.value)
+                            }
+                        }
+                    }
+                    let exact = can_prepare(req, indexed)
+                    if !exact {
+                        if !p.sigma_index || p.action != .Sigma { continue }
+                        req.needles = literal_checks(req)
+                        if req.needles.is_empty() { continue }
+                    }
+                    let name = slot_key(req)
+                    if ids.lookup(name) is .Some(i) {
+                        if exact { req.slot = i } else { req.hint_slot = i }
+                    } else if ids.len() < 256 {
+                        let slot = ids.len()
+                        if exact { req.slot = slot } else { req.hint_slot = slot }
+                        ids.insert(move name, slot)
+                    }
+                }
+            }
+        }
+    }
+    p.slots = ids.len()
+    if p.sigma_index && p.action == .Sigma { plan_profiles(mut p) }
+}
+
+priv fn prepare_text(row: std.json.DocNode, pred: Predicate, n: u64) -> PreparedText {
+    lookup(row, pred.key) { v =>
+        if v.is_object() || v.is_array() || v.raw_bytes().len() > 65536 {
+            return PreparedText { row: n, generic: true }
+        }
+        if v.is_null() { return PreparedText { row: n } }
+        let text = as_text(v)
+        if pred.windash { text = normalize_dashes(text) }
+        let lower = std.text.lower(text)
+        let grams = Trigrams {}
+        if lower.len() > 1024 { grams.large = Vec.filled(1024, 0) }
+        add_grams(mut grams, lower)
+        PreparedText { row: n, lower: .Some(move lower), ascii: std.bytes.is_ascii(text), grams: move grams }
+    } ?? PreparedText { row: n }
+}
+
+priv fn prepared_matches(req: Requirement, cell: PreparedText) -> bool {
+    let .Some(s) = cell.lower else { return false }
+    for p in req.tests {
+        let ok = match p.op {
+            .Eq => s == p.value
+            .Ne => s != p.value
+            .Has => possible_grams(cell.grams, p.grams) && s.contains(p.value)
+            .Prefix => s.starts_with(p.value)
+            .Suffix => s.ends_with(p.value)
+            _ => false
+        }
+        if ok != req.all { return !req.all }
+    }
+    req.all
+}

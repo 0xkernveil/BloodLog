@@ -1,0 +1,1 @@
+.event == "failure" && .logsource.service == "auth"

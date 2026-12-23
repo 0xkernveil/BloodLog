@@ -1,0 +1,2 @@
+# An authentication attempt on a watched account and host.
+.logsource.service == "auth" && .user == "alex" && .host == "lab-1"

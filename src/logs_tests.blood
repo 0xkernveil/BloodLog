@@ -1,0 +1,46 @@
+namespace bloodlog
+
+test "RFC 5424 structured data, RFC 3164 and missing priorities" {
+    let p = options(["--select", "host,app,pid,message,severity"] )?
+    let data = r#"<165>1 2025-03-01T10:12:07Z box app 42 ID [a key="a b"][b key="c\]d"] hello
+<34>Oct  9 10:11:12 edge sshd[237]: test
+Mar 11 01:02:03 mac kernel: hi"#
+    let rows = scan_source(data, p, .Syslog)
+    assert rows.invalid == 0 && rows.rows == 3
+    assert rows.data.to_str()?.contains(r#"{"host":"box","app":"app","pid":"42","message":"hello","severity":5}"#)
+    assert rows.data.to_str()?.contains(r#"{"host":"edge","app":"sshd","pid":"237","message":"test","severity":2}"#)
+    assert scan_source("bad", p, .Syslog).invalid == 1
+}
+
+test "auditd separates header and quoted values" {
+    let line = r#"node=h1 type=SYSCALL msg=audit(1710000000.017:123): pid=27 ppid=1 exe="/tmp/My Tool" msg='op=run res=ok'"#
+    let rows = scan_source(line, options(["--where", "serial=123 and pid=27"] )?, .Audit)
+    assert rows.matched == 1
+    let doc = std.json.Doc.parse_bytes(rows.data.view_of())?
+    assert (text_field(doc.root(), field("audit_id")?) ?? "") == "1710000000.017:123"
+    assert (text_field(doc.root(), field("exe")?) ?? "") == "/tmp/My Tool"
+    assert (text_field(doc.root(), field("msg")?) ?? "") == "op=run res=ok"
+    assert (timestamp(text_field(doc.root(), field("timestamp")?) ?? "") ?? 0) == 1710000000017000000
+    assert scan_source("type=SYSCALL msg=audit(:1):", Plan {}, .Audit).invalid == 1
+}
+
+test "auditd text hex is field, quote and record aware" {
+    let b = std.bytes.Bytes.new()
+    assert audit(r#"type=SYSCALL msg=audit(1710000000.1:42): a0=4142 exe=2F62696E comm="4142" key=FF"#, mut b)
+    let d = std.json.Doc.parse_bytes(b.view_of())?
+    assert pick(d.root(), ["a0"]) == "4142" && pick(d.root(), ["comm"]) == "4142"
+    assert pick(d.root(), ["exe"]) == "/bin" && pick(d.root(), ["key"]) == "FF"
+    b.clear()
+    assert audit(r#"type=EXECVE msg=audit(1710000000.1:42): a0=4142 a1=FF a2="4142""#, mut b)
+    let e = std.json.Doc.parse_bytes(b.view_of())?
+    assert pick(e.root(), ["a0"]) == "AB" && pick(e.root(), ["a1"]) == "FF"
+    assert pick(e.root(), ["a2"]) == "4142"
+}
+
+test "epoch widths, nanosecond precision and invalid dates" {
+    assert (epoch_ns("1710000000.123456789") ?? 0) == 1710000000123456789
+    assert (epoch_ns("1710000000123") ?? 0) == 1710000000123000000
+    assert epoch_ns("9999999999.99").is_none()
+    assert timestamp("2025-02-31T14:10:00Z").is_none()
+    assert (timestamp("2026-03-11T11:00:00+03:00") ?? 0) == (timestamp("2026-03-11T08:00:00Z") ?? 1)
+}

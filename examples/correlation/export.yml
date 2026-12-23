@@ -1,0 +1,10 @@
+title: Demo export
+name: exported_data
+id: fa47478d-5e24-4bdb-b2cd-f0bea35a5390
+logsource:
+    product: demo
+    service: auth
+detection:
+    selection:
+        event: export
+    condition: selection

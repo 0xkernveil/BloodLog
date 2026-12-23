@@ -1,0 +1,26 @@
+namespace bloodlog
+
+test "SQL grouping, descending counts and stable ties" {
+    provide { std.sys.Stdio.Null } {
+        let p = options(["query", "SELECT host, count(*) FROM logs WHERE x >= 2 GROUP BY host ORDER BY count(*) DESC LIMIT 2;"])?
+        let data = r#"{"host":"b","x":2}
+{"host":"a","x":2}
+{"host":"c","x":1}
+{"host":"a","x":3}
+{"host":"z","x":2}"#
+        let part = scan_part(data, p)
+        let state = Reducer { writer: start(p) }
+        merge_part(mut state, p, part, "file", 0)?
+        emit_groups(mut state, p)?
+        assert state.writer.buffer.to_str()? == "{\"host\":\"a\",\"count\":2}\n{\"host\":\"b\",\"count\":1}\n"
+    }
+}
+
+test "SQL projections, quoted strings, and unsupported clauses" {
+    let p = options(["query", "select message,host from logs where message contains 'group by' limit 3"])?
+    assert p.columns.len() == 2 && p.limit == 3
+    assert options(["query", "SELECT count(*) FROM logs"])?.action == .Count
+    for q in ["DELETE FROM logs", "select x from logs group by x", "select a, count(*) from logs group by b", "select * from logs order by count", "select * from logs limit 0", "select * from logs where"] {
+        assert (try options(["query", q.clone()])).is_err()
+    }
+}

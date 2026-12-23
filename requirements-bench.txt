@@ -1,0 +1,4 @@
+-r requirements-formats.txt
+-r bench/requirements.txt
+PyYAML==6.0.5
+evtx==0.18.0

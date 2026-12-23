@@ -1,0 +1,56 @@
+namespace bloodlog
+
+// Decode one file at a time. This handle never enters the parallel query
+// workers. A module error aborts the scan including an atomic destination.
+priv shareable extern service EvtxHost {
+    fn open(library: std.ffi.CStr, path: std.ffi.CStr, jobs: u64, mut handle: u64) -> i32 = "bl_evtx_open";
+    fn read(handle: u64, mut output: [u8], mut used: u64) -> i32 = "bl_evtx_read";
+    fn close(handle: u64) = "bl_evtx_close";
+}
+
+priv fn open_evtx(path: str, jobs: u64) -> u64 needs { EvtxHost, std.sys.Env } fails { Problem } {
+    if path == "-" { fail Problem { message: "EVTX requires a seekable file" } }
+    let root = std.sys.Env.var("BLOODLOG_ROOT") ?? ""
+    if !root.starts_with("/") { fail Problem { message: "use the ./bloodlog launcher for EVTX" } }
+    let handle: u64 = 0
+    let status = provide { std.mem.Arena } {
+        let module = std.ffi.CStr.from_str(std.path.join(root, "build/libbloodlog_evtx")) ?? fail Problem { message: "invalid plugin path" }
+        let file = std.ffi.CStr.from_str(path) ?? fail Problem { message: "invalid EVTX file name" }
+        EvtxHost.open(module, file, jobs, mut handle)
+    }
+    if status == 2 { fail Problem { message: "incompatible EVTX module, rebuild with make evtx" } }
+    if status == 3 { fail Problem { message: "cannot initialize EVTX decoder for $path" } }
+    if status != 0 || handle == 0 { fail Problem { message: "cannot load the local EVTX module, run make evtx" } }
+    handle
+}
+
+priv fn read_evtx(handle: u64, mut buf: std.bytes.Bytes, mut used: u64) -> i32 needs { EvtxHost } {
+    let dst = buf.slice_mut(0, buf.len())
+    EvtxHost.read(handle, mut dst, mut used)
+}
+
+priv fn decode_evtx(mut state: Reducer, p: Plan, name: str)
+    needs { EvtxHost, VrlHost, std.sys.Env, std.sys.Stdio, std.tasks.Tasks }
+    fails { Problem, std.sys.IoError } {
+    let handle = open_evtx(name, p.threads)?
+    defer { EvtxHost.close(handle) }
+    let offset: u64 = 0
+    let buf = std.bytes.Bytes.new()
+    buf.resize(BATCH, 0)
+    loop {
+        let used: u64 = 0
+        let status = read_evtx(handle, mut buf, mut used)
+        if status == 1 && used <= buf.len() {
+            let why = std.text.from_utf8_slice(buf.view_of()[0..used]) ?? "decoder error"
+            fail Problem { message: "$name: EVTX $why" }
+        }
+        if status != 0 || used > MAX_RECORD + 1 { fail Problem { message: "$name: invalid EVTX response" } }
+        if used == 0 { break }
+        if used > buf.len() {
+            buf.resize(used, 0)
+            let n: u64 = 0
+            if read_evtx(handle, mut buf, mut n) != 0 || n != used { fail Problem { message: "$name: EVTX batch size changed" } }
+        }
+        batch_as(mut state, p, buf.view_of()[0..used], name, mut offset, .Lines)?
+    }
+}

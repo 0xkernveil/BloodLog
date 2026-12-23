@@ -1,0 +1,208 @@
+namespace bloodlog
+
+@derive(Copy)
+priv struct Network {
+    priv ip: std.sys.IpAddr
+    priv bits: u64
+}
+
+priv fn network(s: str) -> Network fails { Problem } {
+    let slash = s.find("/") ?? fail Problem { message: "CIDR requires an address and prefix" }
+    let ip = std.sys.IpAddr.parse_bytes(s[0..slash]) ?? fail Problem { message: "invalid CIDR address" }
+    let bits = std.num.parse_u64(s[slash + 1..s.len()]) ?? fail Problem { message: "invalid CIDR prefix" }
+    if bits > 128 || ((ip is .V4(_)) && bits > 32) { fail Problem { message: "CIDR prefix exceeds address size" } }
+    Network { ip, bits }
+}
+
+priv fn same_prefix(left: [u8], right: [u8], bits: u64) -> bool {
+    let n = bits / 8
+    if !std.bytes.eq(left[0..n], right[0..n]) { return false }
+    if bits % 8 == 0 { return true }
+    let shift = (8 - bits % 8).to_u8()
+    (left[n] >> shift) == (right[n] >> shift)
+}
+
+priv fn in_network(net: Network, s: str) -> bool {
+    let ip = std.sys.IpAddr.parse_bytes(s) ?? return false
+    match net.ip {
+        .V4(a) => if ip is .V4(b) { same_prefix(a.octets(), b.octets(), net.bits) } else { false }
+        .V6(a) => if ip is .V6(b) { same_prefix(a.octets(), b.octets(), net.bits) } else { false }
+    }
+}
+
+priv fn normalize_dashes(s: str) -> str {
+    s.replace("/", "-").replace("–", "-").replace("—", "-").replace("―", "-")
+}
+
+// Only sextets whose six bits belong to the requested literal are stable
+// regardless of the adjacent bytes. Store all three possible alignments.
+priv fn encoded_fragments(s: str, wide: bool, offsets: bool) -> Vec<str> fails { Problem } {
+    let literal = std.bytes.Bytes.new()
+    if wide {
+        for unit in std.utf16.utf8_to_utf16(s) { literal.push_u16_le(unit) }
+    } else { literal.push_str(s) }
+    if literal.is_empty() || s.contains("*") || s.contains("?") { fail Problem { message: "base64 requires a nonempty literal" } }
+    if !offsets { return [std.enc.base64_str(literal.view_of(), .Standard)] }
+    if literal.len() < 3 { fail Problem { message: "base64offset needs a literal of at least three bytes" } }
+    let pieces: Vec<str> = []
+    for pad in 0..3 {
+        let data = std.bytes.Bytes.new()
+        for _ in 0..pad { data.push_byte(0) }
+        data.push_bytes(literal.view_of())
+        let encoded = std.enc.base64_str(data.view_of(), .StandardNoPad)
+        let lo = (pad * 8 + 5) / 6
+        let hi = data.len() * 8 / 6
+        pieces.push(encoded[lo..hi].clone())
+    }
+    pieces
+}
+
+// Keywords search individual decoded values. JSON syntax and field names
+// are intentionally excluded. Doc bounds nesting at parse time.
+priv fn keyword_match(v: std.json.DocNode, p: Predicate) -> bool {
+    if v.is_object() {
+        let it = v.fields()
+        while it.next(v) is .Some(item) {
+            if keyword_match(item.value, p) { return true }
+        }
+        return false
+    }
+    if v.is_array() {
+        let it = v.elems()
+        while it.next(v) is .Some(item) {
+            if keyword_match(item, p) { return true }
+        }
+        return false
+    }
+    test_scalar(p, v)
+}
+
+priv fn compare_fields(row: std.json.DocNode, p: Predicate, reference: Field) -> bool {
+    let other: Option<str> = lookup<Option<str>>(row, reference) { value =>
+        if value.is_str() || value.is_bool() || value.is_number() { return .Some(as_text(value)) }
+        .None
+    } ?? return false
+    let .Some(right) = other else { return false }
+    let rhs = if p.insensitive { std.text.lower(right) } else { right.clone() }
+    lookup(row, p.key) { value =>
+        if value.is_array() || value.is_null() || value.is_object() { return false }
+        let lhs = if p.insensitive { std.text.lower(as_text(value)) } else { as_text(value) }
+        match p.op {
+            .Eq => lhs == rhs
+            .Ne => lhs != rhs
+            .Has => lhs.contains(rhs)
+            .Prefix => lhs.starts_with(rhs)
+            .Suffix => lhs.ends_with(rhs)
+            _ => false
+        }
+    } ?? false
+}
+
+priv struct Modifiers {
+    priv op: Operator = .Eq
+    priv all: bool = false
+    priv unbound: bool = false
+    priv cased: bool = false
+    priv windash: bool = false
+    priv ref_field: bool = false
+    priv offsets: bool = false
+    priv encoded: bool = false
+    priv wide: bool = false
+    priv expand: bool = false
+    priv flags: str = ""
+}
+
+priv fn modifiers(parts: Vec<str>, raw: str) -> Modifiers fails { Problem } {
+    let m = Modifiers { unbound: parts[0].is_empty() }
+    let seen: Set<str> = Set.new()
+    for i in 1..parts.len() {
+        let arg = parts[i].clone()
+        if !seen.insert(arg.clone()) { fail Problem { message: "duplicate Sigma modifier '$arg'" } }
+        match arg {
+            "all" => m.all = true
+            "cased" => m.cased = true
+            "windash" => m.windash = true
+            "fieldref" => m.ref_field = true
+            "base64" | "base64offset" => {
+                if m.encoded || m.op != .Eq { fail Problem { message: "expected one encoding before contains" } }
+                m.encoded = true
+                m.offsets = arg == "base64offset"
+            }
+            "expand" => m.expand = true
+            "wide" | "utf16le" => {
+                if m.wide || m.encoded { fail Problem { message: "use one wide modifier before base64 or base64offset" } }
+                m.wide = true
+            }
+            "i" | "m" | "s" => {
+                if m.op != .Match { fail Problem { message: "expected |re before '$arg'" } }
+                m.flags.push(arg)
+            }
+            _ => {
+                if m.op != .Eq { fail Problem { message: "unsupported modifier combination '$raw'" } }
+                m.op = match arg {
+                    "contains" => .Has
+                    "startswith" => .Prefix
+                    "endswith" => .Suffix
+                    "re" => .Match
+                    "exists" => .Exists
+                    "gt" => .Gt
+                    "gte" => .Ge
+                    "lt" => .Lt
+                    "lte" => .Le
+                    "cidr" => .Cidr
+                    "neq" => .Ne
+                    _ => fail Problem { message: "unsupported Sigma modifier '$arg'" }
+                }
+            }
+        }
+    }
+    if m.unbound && m.op == .Eq { m.op = .Has }
+    let literal = m.op == .Eq || m.op == .Has || m.op == .Prefix || m.op == .Suffix
+    if (m.windash && (!literal || m.ref_field || m.encoded)) ||
+        (m.wide && !m.encoded) ||
+        (m.expand && (!literal || m.unbound || m.all || m.windash || m.ref_field || m.encoded)) ||
+        (m.encoded && (m.op != .Has || m.ref_field || m.cased)) ||
+        (m.ref_field && (!(literal || m.op == .Ne) || m.unbound)) ||
+        (m.unbound && !(literal || m.op == .Match)) ||
+        (m.cased && !literal && m.op != .Ne) {
+        fail Problem { message: "unsupported modifier combination '$raw'" }
+    }
+    m
+}
+
+priv fn sigma_predicate(d: yaml.Doc, node: yaml.NodeId, key: str, m: Modifiers) -> Predicate fails { Problem } {
+    let value = scalar(d, node)?
+    let name = if m.unbound { "_" } else { key.clone() }
+    if m.op == .Exists {
+        let present = d.as_bool(node) ?? fail Problem { message: "Sigma |exists requires a boolean" }
+        return predicate(name, if present { .Exists } else { .Missing }, "", false)?
+    }
+    if d.is_null(node) {
+        if m.op != .Eq || m.ref_field || m.windash { fail Problem { message: "unsupported modifier on null for '$key'" } }
+        return predicate(name, .Null, "", false)?
+    }
+    if m.op == .Cidr {
+        return Predicate { key: field(name)?, op: .Cidr, network: .Some(network(value)?) }
+    }
+    if m.ref_field {
+        return Predicate { key: field(name)?, op: m.op, insensitive: !m.cased, reference: .Some(field(value)?) }
+    }
+    if m.encoded {
+        return Predicate { key: field(name)?, op: .Has, unbound: m.unbound, offsets: encoded_fragments(value, m.wide, m.offsets)? }
+    }
+    if m.windash { value = normalize_dashes(value) }
+    let pred = if m.op == .Match {
+        let pattern = if m.flags.is_empty() { value.clone() } else { "(?${m.flags})$value" }
+        predicate(name, .Match, pattern, false)?
+    } else if m.op == .Lt || m.op == .Le || m.op == .Gt || m.op == .Ge {
+        predicate(name, m.op, value, false)?
+    } else if value.contains("*") || value.contains("?") || value.contains("\\\\") {
+        if m.op == .Ne { fail Problem { message: "wildcard |neq unsupported" } }
+        predicate(name, .Match, wildcard(value, m.op, m.cased), false)?
+    } else {
+        predicate(name, m.op, value, !m.cased)?
+    }
+    pred.windash = m.windash
+    pred.unbound = m.unbound
+    pred
+}

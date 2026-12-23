@@ -1,0 +1,9 @@
+.local/
+.blood/
+.venv*/
+build/
+/vrl/target/
+/evtx/target/
+__pycache__/
+*.pyc
+.DS_Store

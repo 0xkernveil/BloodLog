@@ -1,0 +1,71 @@
+namespace bloodlog
+
+test "VRL remaps retain order and run before the predicate" {
+    let p = options(["query", "SELECT host FROM logs", "--vrl-filter", "only.vrl",
+        "--vrl", "first.vrl", "--vrl-timezone", "Asia/Tokyo", "--vrl", "second.vrl", "-i", "raw"])?
+    assert p.remap.stages.len() == 2 && p.remap.stages[0].name == "first.vrl" && p.remap.stages[1].name == "second.vrl"
+    assert p.remap.predicate.name == "only.vrl" && p.remap.timezone == "Asia/Tokyo"
+    assert has_vrl(p.remap) && source(p.input, "events.json")? == .Raw
+    assert (try options(["--vrl", ""])).is_err()
+    assert (try options(["--vrl-filter", "a", "--vrl-filter", "b"])).is_err()
+    assert (try options(["--vrl-timezone", "UTC"])).is_err()
+    assert (try options(["count", "--vrl", "a", "--parquet-mode", "native", "obs.pq"])).is_err()
+    assert (try options(["count", "--vrl-filter", "a", "--parquet-mode", "native", "obs.pq"])).is_err()
+}
+
+test "independent VRL detectors cannot silently become Sigma rules or counts" {
+    let p = options(["vrl", "-r", "auth.vrl", "--rule", "rules", "--with-source", "--select", "user", "--vrl-timezone", "UTC"])?
+    assert p.action == .VrlRules && p.rule_paths.is_empty() && p.remap.rules.len() == 2
+    assert p.remap.rules[0].name == "auth.vrl" && p.remap.rules[1].name == "rules"
+    assert has_vrl(p.remap) && !has_remaps(p.remap) && p.provenance
+    assert (try options(["vrl", "events.json"])).is_err()
+    assert (try options(["vrl", "--sigma", "r.yml"])).is_err()
+    assert (try options(["vrl", "-r", "file", "--strict-source"])).is_err()
+    assert (try options(["vrl", "-r", "file", "--correlation", "window.yml"])).is_err()
+    assert (try options(["vrl", "-r", "file", "--count"])).is_err()
+    assert (try options(["vrl", "-r", "file", "--group-by", "host"])).is_err()
+    assert (try options(["vrl", "-r", "file", "--parquet-mode", "native", "log.pq"])).is_err()
+}
+
+test "raw input preserves spaces, escapes quotes and skips empty records" {
+    let data = "  padded  \r\n\r\n\n\"hello\"\t☕\n \nlast"
+    let part = scan_source(data, Plan {}, .Raw)
+    assert part.lines == 6 && part.rows == 4 && part.matched == 4
+    assert part.data.to_str()? == r#"{"message":"  padded  "}
+{"message":"\"hello\"\t☕"}
+{"message":" "}
+{"message":"last"}
+"#
+    let bad: Vec<u8> = [97, 255, 10, 98]
+    let p = scan_source(bad.view_of(), Plan { skip: true }, .Raw)
+    assert p.invalid == 1 && p.matched == 1 && p.rows == 2
+}
+
+test "ordinary queries neither open nor require a VRL runtime" {
+    provide { VrlHost, std.sys.SystemEnv } {
+        let v = open_vrl(RemapOptions {})?
+        defer { close_vrl(v) }
+        assert v.plan == 0
+        let stats = scan_partition("{\"name\":\"alice\"}", Plan {}, .Lines)
+        assert stats.matched == 1 && stats.vrl.input == 0
+    }
+}
+
+test "native VRL predicates validate the stack and typed field semantics" {
+    for bad in [r#"{"predicate_code":[["!"]]}"#, r#"{"predicate_code":[["exists",[]]]}"#,
+                r#"{"predicate_code":[["exists",["x"]],["&&"]]}"#, r#"{"predicate_code":[["eq",["id"],[]]]}"#] {
+        assert native_predicate(bad).is_none()
+    }
+    let predicate = native_predicate(r#"{"predicate_code":[["eq",["n","x"],1],["exists",["k"]],["&&"]]}"#) ?? VrlPredicate {}
+    assert predicate.terms.len() == 2 && predicate.code.len() == 3
+    let a = std.json.Doc.parse_bytes(r#"{"n.x":2,"n":{"x":1},"k":null}"#)?
+    let b = std.json.Doc.parse_bytes(r#"{"n.x":1,"n":{"x":"1"},"k":true}"#)?
+    let c = std.json.Doc.parse_bytes(r#"{"n":{"x":1}}"#)?
+    assert vrl_accepts(a.root(), predicate)
+    assert !vrl_accepts(b.root(), predicate)
+    assert !vrl_accepts(c.root(), predicate)
+    assert simple_vrl_json(r#"{"x":"1.0","y":12345,"z":"☕"}"#)
+    assert !simple_vrl_json(r#"{"x":0.001}"#)
+    assert !simple_vrl_json(r#"{"x":1e4}"#)
+    assert !simple_vrl_json(r#"{"x":"\uD800"}"#)
+}

@@ -1,0 +1,16 @@
+[package]
+name = "bloodlog-vrl"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+serde_json = { version = "1", features = ["float_roundtrip"] }
+vrl = { version = "=0.41.0", default-features = false, features = ["stdlib-base", "enable_crypto_functions"] }
+
+[profile.release]
+strip = "debuginfo"

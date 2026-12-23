@@ -1,0 +1,17 @@
+namespace bloodlog
+
+test "BloodDB v1 identity is stable and separates arbitrary UTF-8 components" {
+    let path = "examples/processes.ndjson"
+    let rule = "b234bab1-0ef0-46dd-9346-61bb1e76d0ea"
+    assert db_id("sigma", rule, path, 4) == "bl1_4564a14a3a93c8846db55e5abc266341cb3154c0a4f34b09ed60606f52b56635"
+    assert db_id("sigma", "ab", "c", 1) != db_id("sigma", "a", "bc", 1)
+    assert db_id("sigma", "a:б", "c", 1) != db_id("sigma", "a", "б:c", 1)
+    assert db_id("sigma", "r", path, 4) != db_id("vrl", "r", path, 4)
+    assert db_id("sigma", "r", path, 4) != db_id("sigma", "r", path, 5)
+}
+
+test "BloodDB anonymous query identity survives argument order and unit changes" {
+    let a = options(["correlate", "--by", "h", "--within", "1m", "--threshold", "3", "--where", "a=42"])?
+    let b = options(["correlate", "--threshold", "3", "--where", "a=42", "--within", "60s", "--by", "h", "-j", "6"])?
+    assert ad_hoc_id(a) == ad_hoc_id(b)
+}

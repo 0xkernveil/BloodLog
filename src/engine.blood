@@ -1,0 +1,292 @@
+namespace bloodlog
+
+// The unit of parallelism is a contiguous range in a bounded batch. Workers
+// borrow the same bytes and query plan. Only the reducer touches global state.
+priv const BATCH: u64 = 1048576
+priv const MAX_RECORD: u64 = 8388608
+priv const KEY_BUDGET: u64 = 67108864
+priv const GROUP_LIMIT: str = "group limit exceeded (--max-keys or 64 MiB key budget)"
+
+@derive(Copy)
+priv struct Span {
+    priv lo: u64
+    priv hi: u64
+}
+
+priv struct Partial {
+    priv sigma_candidates: u64 = 0
+    priv sigma_pruned: u64 = 0
+    priv vrl: VrlStats = VrlStats {}
+    priv lines: u64 = 0
+    priv rows: u64 = 0
+    priv matched: u64 = 0
+    priv detections: u64 = 0
+    priv unkeyed: u64 = 0
+    priv invalid: u64 = 0
+    priv error: str = ""
+    priv processes: Vec<Process> = []
+    priv observations: Vec<Observation> = []
+    priv hits: Vec<RuleHit> = []
+    priv positions: Vec<Position> = []
+    priv data: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv key_bytes: u64 = 0
+    priv groups: Map<str, u64> = Map.new()
+}
+
+priv struct Reducer {
+    priv sigma_candidates: u64 = 0
+    priv sigma_pruned: u64 = 0
+    priv writer: Writer
+    priv vrl: VrlStats = VrlStats {}
+    priv forest: Forest = Forest {}
+    priv history: History = History {}
+    priv reorder: Reorder = Reorder {}
+    priv file_index: u64 = 0
+    priv suppressed: u64 = 0
+    priv audit_lines: u64 = 0
+    priv audit_open_end: u64 = 0
+    priv rows: u64 = 0
+    priv matched: u64 = 0
+    priv detections: u64 = 0
+    priv unkeyed: u64 = 0
+    priv invalid: u64 = 0
+    priv batches: u64 = 0
+    priv native_parquet: u64 = 0
+    priv native_evtx: u64 = 0
+    priv adapter_files: u64 = 0
+    priv widest: u64 = 0
+    priv key_bytes: u64 = 0
+    priv groups: Map<str, u64> = Map.new()
+}
+
+priv fn split_batch(bytes: [u8], jobs: u64) -> Vec<Span> {
+    let parts: Vec<Span> = []
+    let start: u64 = 0
+    for i in 1..jobs {
+        let target = bytes.len() * i / jobs
+        if target <= start { continue }
+        let cut = std.bytes.find_byte(bytes, target, bytes.len(), '\n')
+        if cut + 1 >= bytes.len() { break }
+        parts.push(Span { lo: start, hi: cut + 1 })
+        start = cut + 1
+    }
+    parts.push(Span { lo: start, hi: bytes.len() })
+    parts
+}
+
+priv fn add_group(mut groups: Map<str, u64>, mut key_bytes: u64, key: str, amount: u64, cap: u64) -> bool {
+    let old = groups.get(key) ?? 0
+    if old == 0 {
+        if groups.len() >= cap || key_bytes + key.len() > KEY_BUDGET { return false }
+        key_bytes += key.len()
+    }
+    groups.insert_str_view(key, old + amount)
+    true
+}
+
+priv fn make_key(row: std.json.DocNode, fields: Vec<Field>, interval: Option<i64>) -> str {
+    let key = std.bytes.Bytes.new()
+    key.push_byte('{')
+    if interval is .Some(start) {
+        key.push_str("\"bucket\":")
+        std.json.push_str(mut key, iso(start))
+    }
+    for i in 0..fields.len() {
+        if i > 0 || interval.is_some() { key.push_byte(',') }
+        std.json.push_str(mut key, fields[i].name)
+        key.push_byte(':')
+        let found = lookup(row, fields[i]) { v =>
+            if v.as_str_bytes() is .Some(decoded) {
+                std.json.push_str_bytes(mut key, decoded)
+            } else if v.is_object() || v.is_array() {
+                key.push_str(v.to_value().encode())
+            } else {
+                key.push_bytes(v.raw_bytes())
+            }
+        }
+        if found.is_none() { key.push_str("null") }
+    }
+    key.push_byte('}')
+    key.to_str() ?? ""
+}
+
+priv fn collect_row(mut part: Partial, plan: Plan, row: std.json.DocNode, raw: [u8], mut worker: Worker) {
+    let interval: Option<i64> = .None
+    if !plan.filter.matches(row) || !in_time_range(mut part, plan, row, mut interval) { return }
+    if plan.action == .Tree {
+        capture_process(mut part, plan, row)
+        return
+    }
+    if plan.action == .Correlate {
+        if plan.window is .Some(window) { observe_window(mut part, plan, window, row, mut worker) }
+        else { observe(mut part, plan, row) }
+        return
+    }
+    if plan.action == .Sigma {
+        match_rules(mut part, plan, row, raw, mut worker)
+        return
+    }
+    part.matched += 1
+    if plan.action == .Count { return }
+    if plan.action == .Group {
+        let key = make_key(row, plan.groups, interval)
+        if !add_group(mut part.groups, mut part.key_bytes, key, 1, plan.max_keys) { part.error = GROUP_LIMIT }
+        return
+    }
+    if part.matched > plan.limit { return }
+    if plan.provenance { part.positions.push(Position { row: part.rows, record: part.lines }) }
+    if plan.columns.is_empty() {
+        part.data.push_bytes(raw)
+    } else {
+        project(mut part.data, row, plan.columns)
+    }
+    part.data.push_byte('\n')
+}
+
+priv fn scan_part(bytes: [u8], plan: Plan) -> Partial {
+    scan_source(bytes, plan, .Lines)
+}
+
+priv fn scan_source(bytes: [u8], plan: Plan, kind: Input) -> Partial {
+    scan_events(bytes, plan, kind) { mut part, row, raw, mut worker =>
+        collect_row(mut part, plan, row, raw, mut worker)
+    }
+}
+
+priv fn scan_events(bytes: [u8], plan: Plan, kind: Input, consume: (mut Partial, std.json.DocNode, [u8], mut Worker) -> ()) -> Partial {
+    let normalized = std.bytes.Bytes.new()
+    let part = Partial {}
+    let worker = Worker {}
+    for _ in 0..plan.slots { worker.text.push(PreparedText {}) }
+    let doc = std.json.Doc.new()
+    let start: u64 = 0
+    while start < bytes.len() {
+        let end = std.bytes.find_byte(bytes, start, bytes.len(), '\n')
+        let lo = start
+        start = end + 1
+        part.lines += 1
+        if end - lo > MAX_RECORD {
+            part.error = "record exceeds 8 MiB"
+            break
+        }
+        let hi = if lo != end && bytes[end - 1] == '\r' { end - 1 } else { end }
+        if kind != .Raw {
+            while lo < hi && blank(bytes[lo]) { lo += 1 }
+        }
+        if lo == hi { continue }
+        let line = bytes[lo..hi]
+        part.rows += 1
+        let text = kind == .Syslog || kind == .Audit || kind == .Raw
+        if text && !normalize(line, kind, mut normalized) {
+            part.invalid += 1
+            if plan.skip { continue }
+            part.error = if kind == .Syslog { "invalid syslog record" } else if kind == .Raw { "invalid UTF-8 text" } else { "invalid auditd record" }
+            break
+        }
+        let raw = if text { normalized.view_of() } else { line }
+        if (try doc.parse_bytes_into(raw)).is_err() || !doc.root().is_object() {
+            part.invalid += 1
+            if plan.skip { continue }
+            part.error = "expected a valid UTF-8 JSON object"
+            break
+        }
+        if kind == .AuditEvent {
+            if doc.root().get("audit_start") is .Some(n) { part.lines = (n.as_i64() ?? 0).to_u64() }
+            if doc.root().get("audit_invalid").is_some() {
+                part.invalid += 1
+                continue
+            }
+        }
+        consume(mut part, doc.root(), raw, mut worker)
+        if !part.error.is_empty() { break }
+    }
+    part
+}
+
+priv fn merge_part(mut state: Reducer, plan: Plan, part: Partial, name: str, offset: u64) needs { std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    if !part.error.is_empty() { fail Problem { message: "$name:${offset + part.lines}: ${part.error}" } }
+    if plan.action == .Tree {
+        for proc in part.processes { process_node(mut state.forest, mut state.writer, plan, proc, state.rows)? }
+    }
+    if plan.action == .Correlate {
+        let base = state.rows
+        for obs in part.observations { enqueue(mut state, plan, obs, base, offset)? }
+    }
+    state.rows += part.rows
+    state.unkeyed += part.unkeyed
+    state.matched += part.matched
+    state.invalid += part.invalid
+    state.vrl.input += part.vrl.input
+    state.vrl.native += part.vrl.native
+    state.vrl.aborted += part.vrl.aborted
+    state.vrl.filtered += part.vrl.filtered
+    state.vrl.errors += part.vrl.errors
+    state.vrl.rule_aborts += part.vrl.rule_aborts
+    for key in part.groups.keys_view() {
+        let amount = part.groups.get(key) ?? 0
+        if !add_group(mut state.groups, mut state.key_bytes, key, amount, plan.max_keys) {
+            fail Problem { message: GROUP_LIMIT }
+        }
+    }
+    state.detections += part.detections
+    state.sigma_candidates += part.sigma_candidates
+    state.sigma_pruned += part.sigma_pruned
+    let base = state.rows - part.rows
+    if plan.action == .Sigma || plan.action == .VrlRules {
+        emit_hits(mut state.writer, plan, part, name, offset, base)?
+    } else if plan.provenance {
+        emit_sourced(mut state.writer, part, name, offset, base)?
+    } else if !part.data.is_empty() { emit_lines(mut state.writer, part.data.view_of())? }
+}
+
+priv fn batch(mut state: Reducer, plan: Plan, bytes: [u8], name: str, mut offset: u64) needs { VrlHost, std.tasks.Tasks, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let kind = source(plan.input, name)?
+    batch_as(mut state, plan, bytes, name, mut offset, kind)?
+}
+
+priv fn batch_as(mut state: Reducer, plan: Plan, bytes: [u8], name: str, mut offset: u64, kind: Input)
+    needs { VrlHost, std.tasks.Tasks, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    if bytes.len() == 0 { return }
+    state.batches += 1
+    if plan.threads == 1 || bytes.len() < 16384 {
+        let part = scan_partition(bytes, plan, kind)
+        merge_part(mut state, plan, part, name, offset)?
+        if kind != .AuditEvent { offset += part.lines }
+        state.widest = std.num.max(state.widest, 1)
+        return
+    }
+    let ranges = split_batch(bytes, plan.threads)
+    let pieces = std.tasks.par_map(ranges.view_of()) { span =>
+        scan_partition(bytes[span.lo..span.hi], plan, kind)
+    }
+    state.widest = std.num.max(state.widest, ranges.len())
+    for part in pieces {
+        merge_part(mut state, plan, part, name, offset)?
+        if kind != .AuditEvent { offset += part.lines }
+    }
+}
+
+priv fn finish_query(mut state: Reducer, plan: Plan) -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if plan.output == .Tree { draw_tree(mut state.writer, state.forest.outline)? }
+    if plan.action == .Count {
+        emit(mut state.writer, "{\"count\":${state.matched}}")?
+    } else if plan.action == .Group {
+        emit_groups(mut state, plan)?
+    }
+    finish(mut state.writer, state.rows, state.matched, state.detections, state.invalid, state.unkeyed)?
+    if plan.stats || state.invalid > 0 || state.unkeyed > 0 || state.reorder.late > 0 {
+        let extra = if plan.vrl.plan == 0 { "" } else { vrl_stats(state.vrl, plan.remap.rules.len()) }
+        if plan.watermark > 0 { extra = "$extra,\"late\":${state.reorder.late},\"reorder_peak\":${state.reorder.peak}" }
+        if plan.cooldown > 0 { extra = "$extra,\"suppressed\":${state.suppressed}" }
+        if plan.action == .Sigma {
+            extra = "$extra,\"sigma_profiles\":${plan.profiles.len()},\"sigma_eventid_rules\":${plan.indexed_ids},\"sigma_literal_rules\":${plan.indexed_literals},\"sigma_candidates\":${state.sigma_candidates},\"sigma_pruned\":${state.sigma_pruned}"
+        }
+        if state.native_evtx > 0 {
+            extra = "$extra,\"native_evtx_files\":${state.native_evtx},\"evtx_worker_limit\":${plan.threads}"
+        }
+        if state.audit_lines > 0 {
+            extra = "$extra,\"audit_lines\":${state.audit_lines},\"audit_without_eoe\":${state.audit_open_end}"
+        }
+        "{\"rows\":${state.rows},\"matched\":${state.matched},\"unkeyed\":${state.unkeyed},\"invalid\":${state.invalid},\"emitted\":${state.writer.emitted},\"detections\":${state.detections},\"orphans\":${state.forest.orphans},\"pid_reuse\":${state.forest.reused},\"exits\":${state.forest.exits},\"native_parquet_files\":${state.native_parquet},\"adapter_files\":${state.adapter_files},\"batches\":${state.batches},\"max_partitions\":${state.widest}${extra}}"
+    } else { "" }
+}

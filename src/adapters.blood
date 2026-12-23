@@ -1,0 +1,80 @@
+namespace bloodlog
+
+// Spawn a pinned, repo-local decoder with argv, never a shell command.
+// Consume its stdout through the same bounded line reader as native NDJSON.
+priv fn decode_parquet(mut state: Reducer, p: Plan, name: str)
+    needs { VrlHost, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
+    fails { Problem, std.sys.IoError } {
+    if name == "-" { fail Problem { message: "Parquet requires a seekable file" } }
+    let root = std.sys.Env.var("BLOODLOG_ROOT") ?? fail Problem { message: "use the ./bloodlog launcher for Parquet" }
+    let python = std.path.join(root, ".venv/bin/python")
+    if !std.sys.Fs.exists(python)? { fail Problem { message: "run make formats to install optional readers" } }
+    let script = std.path.join(root, "scripts/formats.py")
+    let mode = "parquet"
+    let args: Vec<std.bytes.Bytes> = []
+    for arg in [python, "-I", script, mode.clone(), name.clone(), "${p.threads}"] {
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_str(arg)
+        args.push(move bytes)
+    }
+    let child = std.sys.spawn_stdout_raw(std.sys.RawCommand.new(move args), std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: true, reset_sigpipe: true
+    })?
+    let failure: Option<Problem> = try {
+        pump(mut state, p, name, false, { mut into => try child.read_some(mut into) })?
+        .None
+    } catch {
+        Problem { message } => .Some(Problem { message })
+        std.sys.IoError { kind, path } => .Some(Problem { message: "$path: $kind" })
+    }
+    if failure is .Some(reason) {
+        std.sys.ReadPipeChild.abort(move child)
+        fail reason
+    }
+    let status = std.sys.ReadPipeChild.close(move child)?
+    if !(status is .Code { code: 0 }) { fail Problem { message: "$name: $mode decoder failed ($status)" } }
+}
+
+// A failed query must not publish a partial file or replace an input path.
+priv layer FileOutput(target: std.sync.Mutex<std.sys.AtomicFile>): std.sys.Stdio needs { std.sys.Stdio, std.sys.Fs } {
+    fn write_out(bytes: [u8]) fails { std.sys.IoError } {
+        let result: Result<(), std.sys.IoError> = target.with { mut file => try file.write_all(bytes) }
+        if result is .Err(e) { fail e }
+    }
+    ..
+}
+
+priv fn export_to(p: Plan, name: str) -> str
+    needs { EvtxHost, VrlHost, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
+    fails { Problem, std.sys.IoError } {
+    if std.sys.Fs.exists(name)? { fail Problem { message: "output already exists: $name" } }
+    let file = std.sys.AtomicFile.create(name, 384)?
+    let target = std.sync.Mutex.new(move file)
+    let stats = try {
+        write_file(p, target)?
+    } catch {
+        e => {
+            std.sys.AtomicFile.abort(std.sync.Mutex.into_inner(move target))
+            fail e
+        }
+    }
+    let (tmp, fd) = std.sys.AtomicFile.into_parts(std.sync.Mutex.into_inner(move target))
+    defer { let _ = try std.sys.Fs.remove_os(tmp) }
+    try {
+        std.sys.Fs.sync(fd, .Ordered)?
+    } catch {
+        e => {
+            std.sys.Fs.close(move fd) ?? ()
+            fail e
+        }
+    }
+    std.sys.Fs.close(move fd)?
+    std.sys.Fs.link_os(tmp, std.path.OsPath.from_str(name))?
+    stats
+}
+
+priv fn write_file(p: Plan, target: view std.sync.Mutex<std.sys.AtomicFile>) -> str
+    needs { EvtxHost, VrlHost, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
+    fails { Problem, std.sys.IoError } {
+    provide { FileOutput(target) } { execute(p)? }
+}

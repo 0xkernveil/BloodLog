@@ -1,0 +1,296 @@
+namespace bloodlog
+
+@derive(Copy)
+priv struct Stamp {
+    priv ts: i64
+    priv row: u64
+    priv file: u64 = 0
+    priv record: u64 = 0
+    priv verified: bool = true
+}
+
+priv struct Observation {
+    priv key: str
+    priv stamp: Stamp
+    priv first: bool
+    priv second: bool
+    priv last_verified: bool = true
+    priv value: str = ""
+    priv steps: Vec<Step> = []
+}
+
+@derive(Copy)
+priv struct Step {
+    priv index: u64
+    priv verified: bool
+}
+
+priv struct Window {
+    priv stamps: Vec<Stamp> = []
+    priv head: u64 = 0
+    priv unverified: u64 = 0
+    priv counts: Map<str, u64> = Map.new()
+    priv chains: Vec<Vec<Stamp>> = []
+    priv reserved: u64 = 0
+}
+
+priv struct Ticket {
+    priv key: str
+    priv ts: i64
+    priv value: str = ""
+}
+
+priv struct History {
+    priv by_key: Map<str, Window> = Map.new()
+    priv expiry: Vec<Ticket> = []
+    priv head: u64 = 0
+    priv bytes: u64 = 0
+    priv last: i64 = std.i64.MIN
+    priv muted: Set<str> = Set.new()
+    priv cooldowns: Vec<Ticket> = []
+    priv cooldown_head: u64 = 0
+}
+
+// Use decoded strings so "alice" and "\u0061lice" share a key. Reject
+// missing or composite fields rather than correlating unrelated nulls.
+priv fn correlation_key(row: std.json.DocNode, keys: Vec<Field>) -> Option<str> {
+    let b = std.bytes.Bytes.new()
+    b.push_byte('{')
+    for i in 0..keys.len() {
+        if i > 0 { b.push_byte(',') }
+        std.json.push_str(mut b, keys[i].name)
+        b.push_byte(':')
+        let valid = lookup(row, keys[i]) { v =>
+            if v.is_object() || v.is_array() || v.is_null() { return false }
+            if v.as_str_bytes() is .Some(raw) {
+                if raw.len() == 0 { return false }
+                std.json.push_str_bytes(mut b, raw)
+            } else { b.push_bytes(v.raw_bytes()) }
+            true
+        }
+        if !(valid ?? false) { return .None }
+    }
+    b.push_byte('}')
+    .Some(b.to_str() ?? return .None)
+}
+
+priv fn observe(mut part: Partial, p: Plan, row: std.json.DocNode) {
+    let first = p.first.matches(row)
+    let second = p.threshold == 0 && p.second.matches(row)
+    observe_match(mut part, p, row, first, second, true, true, [])
+}
+
+priv fn observe_match(mut part: Partial, p: Plan, row: std.json.DocNode, first: bool, second: bool, verified: bool, last_verified: bool, move steps: Vec<Step>) {
+    if !first && !second && steps.is_empty() { return }
+    let .Some(key) = correlation_key(row, p.groups) else {
+        part.unkeyed += 1
+        return
+    }
+    let value = ""
+    if !p.distinct.is_empty() {
+        let .Some(v) = correlation_key(row, p.distinct) else {
+            part.unkeyed += 1
+            return
+        }
+        value = move v
+    }
+    let .Some(ts) = event_time(row, p.time_key) else {
+        part.invalid += 1
+        if !p.skip { part.error = "missing or invalid event time (use --time FIELD)" }
+        return
+    }
+    part.matched += 1
+    part.observations.push(Observation { key: move key, stamp: Stamp { ts, row: part.rows, record: part.lines, verified },
+        first, second, last_verified, value: move value, steps: move steps })
+}
+
+// For value_count, charge every occurrence for both possible copies of
+// the value (expiry queue and frequency map) and for growing the queues.
+// Duplicate values overpay so admission never depends on map internals.
+priv fn observation_bytes(key: str, value: str) -> u64 {
+    if value.is_empty() { return key.len() }
+    key.len() + 2 * value.len() + 2 * (std.mem.size_of<Ticket>() +
+        std.mem.size_of<Stamp>() + std.mem.size_of<str>() + 16)
+}
+
+priv fn forget_value(mut counts: Map<str, u64>, value: str) {
+    let n = counts.get(value) ?? 0
+    if n > 1 {
+        counts.insert_str_view(value, n - 1)
+        return
+    }
+    let _ = counts.remove(value)
+    // Map.remove retains its allocation. A long-lived group must not keep
+    // the high-water mark of every earlier burst of different values.
+    if counts.capacity() > 32 && counts.capacity() > 4 * counts.len() {
+        let fresh: Map<str, u64> = Map.with_capacity(counts.len())
+        let keys = counts.keys_view()
+        let values = counts.values_view()
+        for i in 0..keys.len() { fresh.insert_str_view(keys[i], values[i]) }
+        counts = move fresh
+    }
+}
+
+// Global FIFO expires all keys, including cold keys. Per-key queues make
+// threshold start timestamps and the newest preceding observation O(1).
+priv fn expire(mut h: History, cutoff: i64) {
+    while h.head < h.expiry.len() && h.expiry[h.head].ts < cutoff {
+        let key = std.mem.replace(mut h.expiry[h.head].key, "")
+        let value = std.mem.replace(mut h.expiry[h.head].value, "")
+        h.head += 1
+        h.bytes -= observation_bytes(key, value)
+        let empty = false
+        let released: u64 = 0
+        let _ = h.by_key.modify(key) { mut w =>
+            if !value.is_empty() { forget_value(mut w.counts, value) }
+            if !w.stamps[w.head].verified { w.unverified -= 1 }
+            w.head += 1
+            empty = w.head == w.stamps.len()
+            if empty { released = w.reserved }
+            let compact = if value.is_empty() { 64u64 } else { 8u64 }
+            if !empty && w.head >= compact && w.head * 2 >= w.stamps.len() {
+                w.stamps = w.stamps.slice(w.head, w.stamps.len())
+                w.head = 0
+            }
+        }
+        if empty {
+            let _ = h.by_key.remove(key)
+            h.bytes -= released
+        }
+    }
+    if h.head >= 256 && h.head * 2 >= h.expiry.len() {
+        h.expiry = h.expiry.slice(h.head, h.expiry.len())
+        h.head = 0
+    }
+}
+
+priv fn append_stamp(mut w: Window, now: Stamp, value: str) {
+    w.stamps.push(now)
+    if !now.verified { w.unverified += 1 }
+    if !value.is_empty() {
+        let n = w.counts.get(value) ?? 0
+        w.counts.insert_str_view(value, n + 1)
+    }
+}
+
+priv fn remember(mut h: History, key: str, value: str, now: Stamp, p: Plan) fails { Problem } {
+    let n = observation_bytes(key, value)
+    if h.expiry.len() - h.head >= p.max_pending || h.bytes + n > KEY_BUDGET {
+        fail Problem { message: "correlation history limit exceeded (--max-pending or 64 MiB budget)" }
+    }
+    if !h.by_key.modify(key, { mut w => append_stamp(mut w, now, value) }) {
+        if h.by_key.len() >= p.max_keys { fail Problem { message: "active correlation key limit exceeded (--max-keys)" } }
+        let w = Window {}
+        if !value.is_empty() {
+            // Reserve the group entry and the small buffers kept after a
+            // burst. Release this only when the final occurrence expires.
+            w.reserved = key.len() + 2 * std.mem.size_of<Window>() +
+                8 * std.mem.size_of<Stamp>() + 32 * (std.mem.size_of<str>() + 16)
+            if h.bytes + n + w.reserved > KEY_BUDGET { fail Problem { message: "value_count memory limit exceeded (64 MiB)" } }
+            h.bytes += w.reserved
+        }
+        if p.chain_len > 2 {
+            // Reserve a worst-case bound even for prefixes not yet reached.
+            w.reserved = p.chain_len * (std.mem.size_of<Vec<Stamp>>() + p.chain_len * std.mem.size_of<Stamp>())
+            if h.bytes + n + w.reserved > KEY_BUDGET { fail Problem { message: "correlation chain memory limit exceeded" } }
+            h.bytes += w.reserved
+            for _ in 0..p.chain_len { w.chains.push([]) }
+        }
+        append_stamp(mut w, now, value)
+        h.by_key.insert(key.clone(), move w)
+    }
+    h.bytes += n
+    h.expiry.push(Ticket { key: key.clone(), ts: now.ts, value: value.clone() })
+}
+
+// A quiet period can outlast the event window. Expire it on a separate FIFO,
+// measured from the preceding emitted hit, never from a suppressed one.
+priv fn unmute(mut h: History, ts: i64, span: i64) {
+    if span == 0 || ts < std.i64.MIN + span { return }
+    while h.cooldown_head < h.cooldowns.len() && h.cooldowns[h.cooldown_head].ts <= ts - span {
+        let key = std.mem.replace(mut h.cooldowns[h.cooldown_head].key, "")
+        h.cooldown_head += 1
+        h.bytes -= cooldown_bytes(key)
+        let _ = h.muted.remove(key)
+    }
+    if h.cooldown_head >= 256 && h.cooldown_head * 2 >= h.cooldowns.len() {
+        h.cooldowns = h.cooldowns.slice(h.cooldown_head, h.cooldowns.len())
+        h.cooldown_head = 0
+    }
+}
+
+priv fn cooldown_bytes(key: str) -> u64 {
+    2 * (key.len() + std.mem.size_of<Ticket>() + std.mem.size_of<str>() + 8)
+}
+
+priv fn allow_alert(mut h: History, p: Plan, key: str, ts: i64) -> bool fails { Problem } {
+    if p.cooldown == 0 { return true }
+    if h.muted.contains(key) { return false }
+    let n = cooldown_bytes(key)
+    if h.muted.len() >= p.max_keys || h.bytes + n > KEY_BUDGET {
+        fail Problem { message: "cooldown limit exceeded (--max-keys or 64 MiB budget)" }
+    }
+    let _ = h.muted.insert(key.clone())
+    h.cooldowns.push(Ticket { key: key.clone(), ts })
+    h.bytes += n
+    true
+}
+
+priv fn alert(mut state: Reducer, p: Plan, key: str, start: Stamp, end: Stamp, count: u64, mode: str, verified: bool, chain: Vec<Stamp>) needs { std.sys.Stdio } fails { std.sys.IoError, Problem } {
+    state.detections += 1
+    if state.writer.emitted >= state.writer.limit { return }
+    let head = if p.window is .Some(rule) { "${rule.header},\"source_verified\":$verified" } else { "{\"type\":\"$mode\"" }
+    let extra = ""
+    if !chain.is_empty() {
+        let b = std.bytes.Bytes.new()
+        b.push_str(",\"rows\":[")
+        for stamp in chain {
+            b.push_u64(stamp.row)
+            b.push_byte(',')
+        }
+        b.push_u64(end.row)
+        b.push_byte(']')
+        extra = b.to_str() ?? ""
+    }
+    let text = "$head,\"group\":$key,\"count\":$count,\"first_row\":${start.row},\"last_row\":${end.row},\"start\":\"${iso(start.ts)}\",\"end\":\"${iso(end.ts)}\",\"elapsed_ns\":${end.ts - start.ts}${extra}}"
+    if db_format(p.output) {
+        let doc = db_correlation(p, start, end, chain, text)?
+        emit(mut state.writer, doc.view_of())?
+    } else { emit(mut state.writer, text)? }
+}
+
+priv fn correlate(mut state: Reducer, p: Plan, obs: Observation, now: Stamp) needs { std.sys.Stdio } fails { std.sys.IoError, Problem } {
+    let ts = now.ts
+    let row = now.row
+    if ts < state.history.last { fail Problem { message: "out-of-order event time at row $row; supply events in chronological order" } }
+    state.history.last = ts
+    let floor = lower_time(ts, p.within)
+    expire(mut state.history, floor)
+    unmute(mut state.history, ts, p.cooldown)
+    if p.chain_len > 2 { return advance_chain(mut state, p, obs, now, floor)? }
+    // An event matching both predicates cannot correlate with itself.
+    if obs.second {
+        if state.history.by_key.get_view(obs.key) is .Some(w) {
+            let previous = w.stamps[w.stamps.len() - 1]
+            alert(mut state, p, obs.key, previous, now, 2, "sequence", previous.verified && obs.last_verified, [])?
+        }
+    }
+    if obs.first {
+        remember(mut state.history, obs.key, obs.value, now, p)?
+        if p.threshold > 0 {
+            if state.history.by_key.get_view(obs.key) is .Some(w) {
+                let count = if p.distinct.is_empty() { w.stamps.len() - w.head } else { w.counts.len() }
+                if count >= p.threshold {
+                    let earliest = w.stamps[w.head]
+                    let verified = w.unverified == 0
+                    if !allow_alert(mut state.history, p, obs.key, ts)? {
+                        state.suppressed += 1
+                        return
+                    }
+                    let mode = if p.distinct.is_empty() { "event_count" } else { "value_count" }
+                    alert(mut state, p, obs.key, earliest, now, count, mode, verified, [])?
+                }
+            }
+        }
+    }
+}

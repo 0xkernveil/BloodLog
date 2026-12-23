@@ -1,0 +1,88 @@
+namespace bloodlog
+
+// Recognize a strict subset of regexes, including compiled Sigma wildcards.
+// Every literal between dots in this grammar must occur. Unsupported syntax
+// (alternation, character classes, optional literals, flag groups, ...) makes
+// the prefilter inconclusive. The regex still runs on every possible match.
+priv fn required_literal(pattern: str) -> str {
+    if !std.bytes.is_ascii(pattern) { return "" }
+    let i: u64 = 0
+    if pattern.starts_with("(?") {
+        i = 2
+        while i < pattern.len() && pattern.byte(i) != ')' {
+            let f = pattern.byte(i)
+            if f != 's' && f != 'i' && f != 'm' { return "" }
+            i += 1
+        }
+        if i >= pattern.len() { return "" }
+        i += 1
+    }
+    let best = ""
+    let run = std.bytes.Bytes.new()
+    while i < pattern.len() {
+        let c = pattern.byte(i)
+        i += 1
+        if c == '\\' {
+            if i == pattern.len() { return "" }
+            let next = pattern.byte(i)
+            if !".*?+(){}[]^$|\\".contains(pattern[i..i+1]) { return "" }
+            run.push_byte(next)
+            i += 1
+        } else if c == '.' || c == '^' || c == 36 {
+            if run.len() > best.len() { best = run.to_str() ?? "" }
+            run.clear()
+            if c == '.' && i < pattern.len() && (pattern.byte(i) == '*' || pattern.byte(i) == '?' || pattern.byte(i) == '+') {
+                i += 1
+            }
+        } else if c == '(' || c == ')' || c == '[' || c == ']' || c == '{' || c == '}' ||
+            c == '|' || c == '?' || c == '*' || c == '+' { return "" }
+        else { run.push_byte(c) }
+    }
+    if run.len() > best.len() { best = run.to_str() ?? "" }
+    if best.len() < 3 { "" } else { std.text.ascii_lower_str(best) }
+}
+
+priv fn literal_checks(req: Requirement) -> Vec<str> {
+    let checks: Vec<str> = []
+    for pred in req.tests {
+        if pred.unbound || pred.windash || pred.reference.is_some() || !pred.offsets.is_empty() { return [] }
+        let text = match pred.op {
+            .Eq | .Has | .Prefix | .Suffix => std.text.ascii_lower_str(pred.value)
+            .Match => required_literal(pred.value)
+            _ => return []
+        }
+        if text.is_empty() || !std.bytes.is_ascii(text) { return [] }
+        checks.push(move text)
+    }
+    checks
+}
+
+priv fn contains_literals(req: Requirement, cell: PreparedText) -> bool {
+    if cell.generic || !cell.ascii { return true }
+    let .Some(s) = cell.lower else { return false }
+    for text in req.needles {
+        let hit = possible_grams(cell.grams, grams_for(text)) && s.contains(text)
+        if hit != req.all { return !req.all }
+    }
+    req.all
+}
+
+priv fn hint_possible(row: std.json.DocNode, req: Requirement, mut worker: Worker) -> bool {
+    let n = if req.slot < worker.text.len() { req.slot } else { req.hint_slot }
+    if n >= worker.text.len() { return true }
+    if worker.text[n].row != worker.row {
+        worker.text[n] = prepare_text(row, req.tests[0], worker.row)
+    }
+    if worker.text[n].generic { return true }
+    if req.slot == n { prepared_matches(req, worker.text[n]) }
+    else { contains_literals(req, worker.text[n]) }
+}
+
+priv fn rule_possible(row: std.json.DocNode, rule: Rule, mut worker: Worker) -> bool {
+    for h in rule.hints {
+        if hint_possible(row, rule.selections[h.selection].alternatives[h.alternative].fields[h.requirement], mut worker) {
+            return true
+        }
+    }
+    false
+}

@@ -1,0 +1,10 @@
+{"case_id":"case-a","host":"lab-a","rule_id":"demo-1","ts":"2026-03-01T10:00:00Z","stage":"raw","event_id":100}
+{"case_id":"case-b","host":"lab-b","rule_id":"demo-1","ts":"2026-03-01T10:00:00Z","stage":"raw","event_id":100}
+{"case_id":"case-c","host":"lab-c","rule_id":"demo-1","ts":"2026-03-01T10:00:00Z","stage":"raw","event_id":100}
+{"case_id":"case-d","host":"lab-d","rule_id":"demo-1","ts":"2026-03-01T10:00:00Z","stage":"raw","event_id":100}
+{"case_id":"case-a","host":"lab-a","rule_id":"demo-1","ts":"2026-03-01T10:00:01Z","stage":"normalized","action":"export"}
+{"case_id":"case-b","host":"lab-b","rule_id":"demo-1","ts":"2026-03-01T10:00:01Z","stage":"normalized","action":"export"}
+{"case_id":"case-d","host":"lab-d","rule_id":"demo-1","ts":"2026-03-01T10:00:01Z","stage":"normalized","action":"export"}
+{"case_id":"case-b","host":"lab-a","rule_id":"demo-1","ts":"2026-03-01T10:00:02Z","stage":"alert","alert_id":"wrong-host"}
+{"case_id":"case-a","host":"lab-a","rule_id":"demo-1","ts":"2026-03-01T10:00:03Z","stage":"alert","alert_id":"on-time"}
+{"case_id":"case-d","host":"lab-d","rule_id":"demo-1","ts":"2026-03-01T10:05:02Z","stage":"alert","alert_id":"late"}

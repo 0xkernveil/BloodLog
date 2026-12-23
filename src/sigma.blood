@@ -1,0 +1,425 @@
+namespace bloodlog
+
+// A detection is a boolean expression over named selections. Each selection
+// has OR-ed maps, each map has AND-ed fields, and a field may use |all.
+priv struct Requirement {
+    priv tests: Vec<Predicate> = []
+    priv slot: u64 = std.u64.MAX
+    priv hint_slot: u64 = std.u64.MAX
+    priv needles: Vec<str> = []
+    priv all: bool = false
+}
+
+priv struct Alternative {
+    priv fields: Vec<Requirement> = []
+}
+
+priv struct Selection {
+    priv name: str
+    priv alternatives: Vec<Alternative> = []
+}
+
+priv struct Reference {
+    priv indices: Vec<u64> = []
+    priv all: bool = false
+}
+
+priv struct Rule {
+    priv title: str
+    priv id: str
+    priv name: str
+    priv level: str
+    priv sources: Vec<Predicate> = []
+    priv selections: Vec<Selection> = []
+    priv refs: Vec<Reference> = []
+    priv code: Vec<Logic> = []
+    priv hints: Vec<Hint> = []
+}
+
+priv fn scalar(d: yaml.Doc, id: yaml.NodeId) -> str fails { Problem } {
+    if d.kind(id) != .Scalar || d.tag(id).is_some() { fail Problem { message: "expected an untagged YAML scalar" } }
+    d.as_str(id) ?? fail Problem { message: "invalid YAML scalar" }
+}
+
+priv fn required(d: yaml.Doc, parent: yaml.NodeId, key: str) -> yaml.NodeId fails { Problem } {
+    d.get(parent, key) ?? fail Problem { message: "missing Sigma '$key'" }
+}
+
+priv fn optional_string(d: yaml.Doc, parent: yaml.NodeId, key: str) -> str fails { Problem } {
+    if d.get(parent, key) is .Some(id) { return scalar(d, id)? }
+    ""
+}
+
+// Convert unescaped Sigma wildcards into a non-backtracking regular expression.
+// Escape regex punctuation even when it came from an escaped Sigma wildcard.
+priv fn wildcard(s: str, op: Operator, cased: bool) -> str {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str(if cased { "(?s)" } else { "(?is)" })
+    if op != .Has && op != .Suffix { buf.push_byte('^') }
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        i += 1
+        if c == '*' {
+            buf.push_str(".*")
+            continue
+        }
+        if c == '?' {
+            buf.push_byte('.')
+            continue
+        }
+        if c == '\\' && i < s.len() {
+            let next = s.byte(i)
+            if next == '*' || next == '?' || next == '\\' {
+                c = next
+                i += 1
+            }
+        }
+        if c == '.' || c == '*' || c == '?' || c == '+' || c == '(' || c == ')' || c == '[' || c == ']' || c == '{' || c == '}' || c == '^' || c == 36 || c == '|' || c == '\\' {
+            buf.push_byte('\\')
+        }
+        buf.push_byte(c)
+    }
+    if op != .Has && op != .Prefix { buf.push_byte(36) }
+    buf.to_str() ?? ""
+}
+
+priv struct Binding {
+    priv name: str
+    priv value: str
+}
+
+priv fn binding(s: str) -> Binding fails { Problem } {
+    let eq = s.find("=") ?? fail Problem { message: "use --define NAME=VALUE" }
+    if eq == 0 || eq + 1 == s.len() || s[0..eq].contains("%") {
+        fail Problem { message: "nonempty name and value required for --define (omit percent signs)" }
+    }
+    Binding { name: s[0..eq].clone(), value: s[eq + 1..s.len()].clone() }
+}
+
+priv fn requirement(d: yaml.Doc, raw: str, node: yaml.NodeId, bindings: Vec<Binding>) -> Requirement fails { Problem } {
+    let parts = raw.split("|")
+    if parts.is_empty() || raw.is_empty() { fail Problem { message: "empty Sigma field" } }
+    let m = modifiers(parts, raw)?
+    let req = Requirement { all: m.all }
+    if m.expand {
+        let token = scalar(d, node)?
+        if token.len() < 3 || !token.starts_with("%") || !token.ends_with("%") || token[1..token.len() - 1].contains("%") {
+            fail Problem { message: "|expand requires one %name% placeholder" }
+        }
+        let key = token[1..token.len() - 1].clone()
+        for entry in bindings {
+            if entry.name == key { req.tests.push(predicate(parts[0], m.op, entry.value, !m.cased)?) }
+        }
+        if req.tests.is_empty() { fail Problem { message: "unbound $token (supply --define $key=VALUE)" } }
+        return req
+    }
+    if d.kind(node) == .Seq {
+        if m.op == .Exists { fail Problem { message: "Sigma |exists requires one boolean" } }
+        let current = d.first_child(node)
+        while current is .Some(v) {
+            if d.is_null(v) { fail Problem { message: "null in a Sigma list is unsupported" } }
+            req.tests.push(sigma_predicate(d, v, parts[0], m)?)
+            current = d.next_child(node, v)
+        }
+    } else {
+        if req.all { fail Problem { message: "Sigma |all requires a value list" } }
+        req.tests.push(sigma_predicate(d, node, parts[0], m)?)
+    }
+    if req.tests.is_empty() { fail Problem { message: "empty Sigma value list" } }
+    req
+}
+
+priv fn alternative(d: yaml.Doc, id: yaml.NodeId, bindings: Vec<Binding>) -> Alternative fails { Problem } {
+    let a = Alternative {}
+    if d.kind(id) == .Scalar && !d.is_null(id) {
+        a.fields.push(requirement(d, "|contains", id, bindings)?)
+        return a
+    }
+    if d.kind(id) != .Map || d.pair_count(id) == 0 { fail Problem { message: "expected a nonempty selection" } }
+    let current = d.first_child(id)
+    while current is .Some(k) {
+        let v = d.next_child(id, k) ?? fail Problem { message: "missing field value" }
+        a.fields.push(requirement(d, scalar(d, k)?, v, bindings)?)
+        current = d.next_child(id, v)
+    }
+    a
+}
+
+priv fn selection(d: yaml.Doc, name: str, id: yaml.NodeId, bindings: Vec<Binding>) -> Selection fails { Problem } {
+    let sel = Selection { name: name.clone() }
+    if d.kind(id) == .Seq {
+        let current = d.first_child(id)
+        while current is .Some(v) {
+            sel.alternatives.push(alternative(d, v, bindings)?)
+            current = d.next_child(id, v)
+        }
+    } else {
+        sel.alternatives.push(alternative(d, id, bindings)?)
+    }
+    if sel.alternatives.is_empty() { fail Problem { message: "empty selection '$name'" } }
+    sel
+}
+
+priv fn reference(tokens: Vec<Token>, mut i: u64, selections: Vec<Selection>) -> Reference fails { Problem } {
+    let name = token_at(tokens, i)?
+    i += 1
+    let r = Reference {}
+    let multiple = (name == "all" || name == "1") && i < tokens.len() && keyword(tokens[i]) == "of"
+    if multiple {
+        r.all = name == "all"
+        i += 1
+        name = token_at(tokens, i)?
+        i += 1
+        if name != "them" && !name.ends_with("*") { fail Problem { message: "expected 'them' or a selection prefix ending in '*'" } }
+    }
+    for j in 0..selections.len() {
+        let candidate = selections[j].name.clone()
+        if multiple {
+            if candidate.starts_with("_") { continue }
+            if name == "them" || candidate.starts_with(name[0..name.len() - 1]) { r.indices.push(j) }
+        } else if name == candidate {
+            r.indices.push(j)
+        }
+    }
+    if r.indices.is_empty() { fail Problem { message: "unresolved selection '$name'" } }
+    r
+}
+
+priv fn compile_rule(d: yaml.Doc, root: yaml.NodeId, bindings: Vec<Binding>) -> Rule fails { Problem } {
+    if d.get(root, "correlation").is_some() { fail Problem { message: "put the correlation in a separate --correlation file" } }
+    let title = scalar(d, required(d, root, "title")?)?
+    if title.is_empty() { fail Problem { message: "empty Sigma title" } }
+    let id = optional_string(d, root, "id")?
+    let name = optional_string(d, root, "name")?
+    let level = optional_string(d, root, "level")?
+    let rule = Rule { title: move title, id: move id, name: move name, level: move level }
+    let logsource = required(d, root, "logsource")?
+    if d.kind(logsource) != .Map { fail Problem { message: "Sigma logsource must be a mapping" } }
+    for part in ["product", "service", "category"] {
+        let expected = optional_string(d, logsource, part)?
+        if !expected.is_empty() { rule.sources.push(predicate("logsource.$part", .Eq, expected, true)?) }
+    }
+    let detection = required(d, root, "detection")?
+    let condition = scalar(d, required(d, detection, "condition")?)?
+    let current = d.first_child(detection)
+    while current is .Some(k) {
+        let name = scalar(d, k)?
+        let v = d.next_child(detection, k) ?? fail Problem { message: "missing selection" }
+        if name != "condition" {
+            if name == "timeframe" { fail Problem { message: "legacy Sigma timeframe unsupported" } }
+            rule.selections.push(selection(d, name, v, bindings)?)
+        }
+        current = d.next_child(detection, v)
+    }
+    let tokens = tokenize(condition)?
+    let refs: Vec<Reference> = []
+    let code = logic(tokens) { mut i =>
+        let result: Result<Reference, Problem> = try reference(tokens, mut i, rule.selections)
+        match result {
+            .Ok(r) => {
+                refs.push(move r)
+                .Ok(refs.len() - 1)
+            }
+            .Err(e) => .Err(e)
+        }
+    }?
+    rule.code = move code
+    rule.refs = move refs
+    rule
+}
+
+priv fn load_bound_rules(mut rules: Vec<Rule>, text: str, bindings: Vec<Binding>) fails { Problem } {
+    let opts = yaml.Options { allow_duplicate_keys: false, max_input_bytes: 4194304, max_depth: 64, max_nodes: 100000 }
+    let d = yaml.parse_all_with(text, opts) ?? fail Problem { message: "invalid Sigma YAML or duplicate keys" }
+    if d.doc_count() == 0 { fail Problem { message: "empty Sigma file" } }
+    for i in 0..d.doc_count() {
+        let root = d.doc_root(i) ?? fail Problem { message: "empty Sigma document" }
+        rules.push(compile_rule(d, root, bindings)?)
+    }
+}
+
+priv fn satisfies(row: std.json.DocNode, req: Requirement, mut worker: Worker) -> bool {
+    if req.slot < worker.text.len() {
+        if worker.text[req.slot].row != worker.row {
+            worker.text[req.slot] = prepare_text(row, req.tests[0], worker.row)
+        }
+        if !worker.text[req.slot].generic { return prepared_matches(req, worker.text[req.slot]) }
+    }
+    if req.hint_slot < worker.text.len() && !hint_possible(row, req, mut worker) { return false }
+    for p in req.tests {
+        let hit = keyword_possible(mut worker, row, p) && matches_predicate(row, p)
+        if hit != req.all { return !req.all }
+    }
+    req.all
+}
+
+priv fn selection_matches(row: std.json.DocNode, sel: Selection, mut worker: Worker) -> bool {
+    for a in sel.alternatives {
+        let hit = for req in a.fields {
+            if !satisfies(row, req, mut worker) { break false }
+        } else { true }
+        if hit { return true }
+    }
+    false
+}
+
+priv fn evaluate_rule(row: std.json.DocNode, rule: Rule, mut worker: Worker) -> bool {
+    evaluate(rule.code) { i =>
+        let all = rule.refs[i].all
+        for index in rule.refs[i].indices {
+            if selection_matches(row, rule.selections[index], mut worker) != all { return !all }
+        }
+        all
+    }
+}
+
+// Explicit contradictions always reject. Missing logsource labels leave
+// a candidate, clearly marked in output unless strict mode rejects it.
+priv fn source_ok(row: std.json.DocNode, rule: Rule) -> Option<bool> {
+    let verified = !rule.sources.is_empty()
+    for p in rule.sources {
+        let match_label = lookup(row, p.key) { value =>
+            if value.is_array() && p.key.name == "logsource.category" {
+                let it = value.elems()
+                while it.next(value) is .Some(item) {
+                    if test_scalar(p, item) { return true }
+                }
+                return false
+            }
+            test_scalar(p, value)
+        }
+        if match_label is .Some(m) {
+            if !m { return .None }
+        } else { verified = false }
+    }
+    .Some(verified)
+}
+
+@derive(Copy)
+priv struct RuleHit {
+    priv rule: u64
+    priv verified: bool
+    priv lo: u64
+    priv hi: u64
+}
+
+@derive(Copy)
+priv struct Candidate {
+    priv index: u64
+    priv verified: bool
+}
+
+priv struct Routing {
+    priv key: str
+    priv candidates: Vec<Candidate> = []
+}
+
+// At most eight source profiles per partition. Include literal dotted keys as
+// well as the nested object since lookup() gives literal keys precedence.
+// Caching only source decisions keeps all event predicates live.
+priv fn routing_key(row: std.json.DocNode) -> Option<str> {
+    let b = std.bytes.Bytes.new()
+    for name in ["logsource", "logsource.product", "logsource.category", "logsource.service"] {
+        if row.get(name) is .Some(v) {
+            let raw = v.raw_bytes()
+            if raw.len() > 4096 { return .None }
+            b.push_u64(raw.len())
+            b.push_byte(':')
+            b.push_bytes(raw)
+        } else { b.push_byte('-') }
+    }
+    .Some(b.to_str() ?? return .None)
+}
+
+priv fn route(mut cache: Vec<Routing>, p: Plan, row: std.json.DocNode) -> u64 {
+    let key = routing_key(row)
+    if key is .Some(k) {
+        for j in 0..cache.len() { if cache[j].key == k { return j } }
+    }
+    let entry = Routing { key: key ?? "" }
+    for i in 0..p.rules.len() {
+        let verified = source_ok(row, p.rules[i]) ?? continue
+        if !p.strict_source || verified { entry.candidates.push(Candidate { index: i, verified }) }
+    }
+    if cache.len() >= 8 { cache.clear() }
+    cache.push(move entry)
+    cache.len() - 1
+}
+
+// A row can match several Sigma or VRL rules. Keep one projected event and
+// point each rule hit at that same byte range in the ordered partition.
+priv fn record_hit(mut part: Partial, p: Plan, row: std.json.DocNode, raw: [u8], lo: u64, mut found: bool, candidate: Candidate) {
+    if !found {
+        part.matched += 1
+        found = true
+        if part.hits.len() < p.limit {
+            if p.columns.is_empty() { part.data.push_bytes(raw) }
+            else { project(mut part.data, row, p.columns) }
+        }
+    }
+    part.detections += 1
+    if part.hits.len() >= p.limit { return }
+    if part.hits.len() >= 262144 {
+        part.error = "more than 262144 rule hits per partition, split the rule set"
+        return
+    }
+    if p.provenance { part.positions.push(Position { row: part.rows, record: part.lines }) }
+    part.hits.push(RuleHit { rule: candidate.index, verified: candidate.verified, lo, hi: part.data.len() })
+}
+
+priv fn match_rules(mut part: Partial, p: Plan, row: std.json.DocNode, raw: [u8], mut worker: Worker) {
+    let lo = part.data.len()
+    let found = false
+    worker.row = part.rows
+    let j = if p.profiles.is_empty() { route(mut worker.routing, p, row) }
+        else { indexed_route(mut worker.routing, p, row) }
+    part.sigma_candidates += worker.routing[j].candidates.len()
+    for k in 0..worker.routing[j].candidates.len() {
+        let candidate = worker.routing[j].candidates[k]
+        let i = candidate.index
+        if !p.rules[i].hints.is_empty() && !rule_possible(row, p.rules[i], mut worker) {
+            part.sigma_pruned += 1
+            continue
+        }
+        if !evaluate_rule(row, p.rules[i], mut worker) { continue }
+        record_hit(mut part, p, row, raw, lo, mut found, candidate)
+        if !part.error.is_empty() { return }
+    }
+}
+
+priv fn emit_hits(mut w: Writer, p: Plan, part: Partial, name: str, offset: u64, base: u64) needs { std.sys.Stdio } fails { std.sys.IoError, Problem } {
+    let buf = std.bytes.Bytes.new()
+    let i: u64 = 0
+    for hit in part.hits {
+        if w.emitted >= w.limit { break }
+        buf.clear()
+        let begin: u64 = 0
+        if db_format(p.output) {
+            let record = offset + part.positions[i].record
+            let id = if p.action == .VrlRules { db_id("vrl", p.remap.rules[hit.rule].storage_id, name, record) }
+                else { db_id("sigma", p.rules[hit.rule].id, name, record) }
+            begin = db_header(mut buf, p.output, id, "detection")
+            if p.action == .Sigma { buf.push_str("\"type\":\"sigma\",") }
+        } else { buf.push_byte('{') }
+        buf.push_str("\"rule_id\":")
+        if p.action == .VrlRules {
+            let rule = p.remap.rules[hit.rule]
+            if db_format(p.output) { std.json.push_str(mut buf, rule.storage_id) }
+            else { std.json.push_str(mut buf, rule.name) }
+            buf.push_str(",\"type\":\"vrl\",")
+        } else {
+            std.json.push_str(mut buf, p.rules[hit.rule].id)
+            attr(mut buf, "title", p.rules[hit.rule].title)
+            attr(mut buf, "level", p.rules[hit.rule].level)
+            buf.push_str(",\"source_verified\":${hit.verified},")
+        }
+        if p.provenance { write_position(mut buf, name, offset, base, part.positions[i]) }
+        i += 1
+        buf.push_str("\"event\":")
+        buf.push_bytes(part.data.view_of()[hit.lo..hit.hi])
+        buf.push_byte('}')
+        if db_format(p.output) { finish_db(mut buf, p.output, begin)? }
+        emit(mut w, buf.view_of())?
+    }
+}

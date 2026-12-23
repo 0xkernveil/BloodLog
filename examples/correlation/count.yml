@@ -1,0 +1,10 @@
+title: Repeated login failures
+id: b2f60cd2-8b12-426f-903d-b51dbaea995b
+level: low
+correlation:
+    type: event_count
+    rules: [failed_login]
+    group-by: [host, user]
+    timespan: 10s
+    condition:
+        gte: 3

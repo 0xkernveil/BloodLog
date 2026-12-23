@@ -1,0 +1,97 @@
+namespace bloodlog
+
+@derive(Copy)
+priv struct Position {
+    priv row: u64
+    priv record: u64
+}
+
+priv fn write_position(mut b: std.bytes.Bytes, name: str, offset: u64, base: u64, pos: Position) {
+    b.push_str("\"source\":{\"path\":")
+    std.json.push_str(mut b, name)
+    b.push_str(",\"record\":${offset + pos.record},\"row\":${base + pos.row}},")
+}
+
+priv fn emit_sourced(mut w: Writer, part: Partial, name: str, offset: u64, base: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let bytes = part.data.view_of()
+    let i: u64 = 0
+    let b = std.bytes.Bytes.new()
+    for pos in part.positions {
+        if w.emitted >= w.limit { break }
+        let end = std.bytes.find_byte(bytes, i, bytes.len(), '\n')
+        b.clear()
+        b.push_byte('{')
+        write_position(mut b, name, offset, base, pos)
+        b.push_str("\"event\":")
+        b.push_bytes(bytes[i..end])
+        b.push_byte('}')
+        emit(mut w, b.view_of())?
+        i = end + 1
+    }
+}
+
+priv struct Writer {
+    priv format: Output
+    priv limit: u64
+    priv emitted: u64 = 0
+    priv buffer: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+priv fn start(plan: Plan) -> Writer {
+    let w = Writer { format: plan.output, limit: plan.limit }
+    if plan.output == .Json { w.buffer.push_str("[") }
+    if plan.output == .Html { html_header(mut w.buffer, plan) }
+    w
+}
+
+priv fn flush(mut w: Writer) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if w.buffer.len() > 0 {
+        std.sys.Stdio.write_out(w.buffer.view_of())?
+        w.buffer.clear()
+    }
+}
+
+priv fn html_escape(mut into: std.bytes.Bytes, raw: [u8]) {
+    let start: u64 = 0
+    for i in 0..raw.len() {
+        let b = raw[i]
+        if b == '<' || b == '>' || b == '&' {
+            into.push_bytes(raw[start..i])
+            into.push_str(if b == '<' { "&lt;" } else if b == '>' { "&gt;" } else { "&amp;" })
+            start = i + 1
+        }
+    }
+    into.push_bytes(raw[start..raw.len()])
+}
+
+priv fn emit(mut w: Writer, raw: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if w.emitted >= w.limit { return }
+    w.emitted += 1
+    match w.format {
+        .Lines | .Tree | .BloodDb | .BloodDbBatch => {
+            w.buffer.push_bytes(raw)
+            w.buffer.push_byte('\n')
+        }
+        .Json => {
+            if w.emitted > 1 { w.buffer.push_str(",\n") }
+            w.buffer.push_bytes(raw)
+        }
+        .Html => html_record(mut w.buffer, w.emitted, raw)
+    }
+    if w.buffer.len() >= 65536 { flush(mut w)? }
+}
+
+priv fn finish(mut w: Writer, rows: u64, matched: u64, detections: u64, invalid: u64, unkeyed: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if w.format == .Json { w.buffer.push_str("]\n") }
+    if w.format == .Html { html_footer(mut w, rows, matched, detections, invalid, unkeyed) }
+    flush(mut w)?
+}
+
+priv fn emit_lines(mut w: Writer, bytes: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let i: u64 = 0
+    while i < bytes.len() && w.emitted < w.limit {
+        let end = std.bytes.find_byte(bytes, i, bytes.len(), '\n')
+        emit(mut w, bytes[i..end])?
+        i = end + 1
+    }
+}

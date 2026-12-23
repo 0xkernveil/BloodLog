@@ -1,0 +1,234 @@
+{
+  "system": "Darwin",
+  "machine": "arm64",
+  "source": "https://raw.githubusercontent.com/omerbenamram/evtx/397a868cfbf49baddd23c166e5f085c3bca0dcee/samples/security_big_sample.evtx",
+  "original_sha256": "b3f8498d8a99740f7381518fd332cbb67c0bfed0a5b4320d407e485b3ee682fb",
+  "bytes": 31526912,
+  "runs": 5,
+  "threads": 4,
+  "seed": 402,
+  "module_sha256": "e46300862fd99d246c621e0c021f1b94dc4a5ba463fa4200bdaffe437b938936",
+  "tool_versions": {
+    "native": "BloodLog 0.2.0-dev",
+    "hayabusa": "Hayabusa v4.5.2 - December Release",
+    "chainsaw": "chainsaw 2.18.1",
+    "baseline": "BloodLog 0.1.0-dev"
+  },
+  "binary_sha256": {
+    "native": "eba97a15913c72f33023c41d25283c1f6bb3c7cfa54a27155320c9091069bb67",
+    "hayabusa": "be544e9c3a1b2e84bb9a241970f4283411f37ea3754412b139a87301af52486c",
+    "chainsaw": "0705bdd8b43d2d0613048ac8a41281d67cff088aff1d356031ff05c449678a1f",
+    "baseline": "1ada164a6fa576c58dcce6331b99017bbc12cc5f4f3b4a4543064fd4cd1c76a9"
+  },
+  "workloads": {
+    "original": {
+      "native": {
+        "samples": [
+          {
+            "process_seconds": 0.319496,
+            "with_reduction_seconds": 0.319867,
+            "output_bytes": 1375
+          },
+          {
+            "process_seconds": 0.306739,
+            "with_reduction_seconds": 0.307079,
+            "output_bytes": 1375
+          },
+          {
+            "process_seconds": 0.322818,
+            "with_reduction_seconds": 0.323159,
+            "output_bytes": 1375
+          },
+          {
+            "process_seconds": 0.300003,
+            "with_reduction_seconds": 0.300326,
+            "output_bytes": 1375
+          },
+          {
+            "process_seconds": 0.330336,
+            "with_reduction_seconds": 0.330504,
+            "output_bytes": 1375
+          }
+        ],
+        "median_process_seconds": 0.319496,
+        "median_with_reduction_seconds": 0.319867,
+        "rows_per_second_including_reduction": 193927.48
+      },
+      "hayabusa": {
+        "samples": [
+          {
+            "process_seconds": 0.39834,
+            "with_reduction_seconds": 0.399087,
+            "output_bytes": 1635,
+            "console_records": 62032
+          },
+          {
+            "process_seconds": 0.331079,
+            "with_reduction_seconds": 0.331294,
+            "output_bytes": 1635,
+            "console_records": 62032
+          },
+          {
+            "process_seconds": 0.375421,
+            "with_reduction_seconds": 0.375614,
+            "output_bytes": 1635,
+            "console_records": 62032
+          },
+          {
+            "process_seconds": 0.334529,
+            "with_reduction_seconds": 0.334721,
+            "output_bytes": 1635,
+            "console_records": 62032
+          },
+          {
+            "process_seconds": 0.445861,
+            "with_reduction_seconds": 0.446056,
+            "output_bytes": 1635,
+            "console_records": 62032
+          }
+        ],
+        "median_process_seconds": 0.375421,
+        "median_with_reduction_seconds": 0.375614,
+        "rows_per_second_including_reduction": 165145.6
+      },
+      "chainsaw": {
+        "samples": [
+          {
+            "process_seconds": 0.644924,
+            "with_reduction_seconds": 0.873771,
+            "output_bytes": 52889807
+          },
+          {
+            "process_seconds": 0.63748,
+            "with_reduction_seconds": 0.885012,
+            "output_bytes": 52889807
+          },
+          {
+            "process_seconds": 0.638376,
+            "with_reduction_seconds": 0.867347,
+            "output_bytes": 52889807
+          },
+          {
+            "process_seconds": 0.650482,
+            "with_reduction_seconds": 0.889833,
+            "output_bytes": 52889807
+          },
+          {
+            "process_seconds": 0.690441,
+            "with_reduction_seconds": 0.94963,
+            "output_bytes": 52889807
+          }
+        ],
+        "median_process_seconds": 0.644924,
+        "median_with_reduction_seconds": 0.885012,
+        "rows_per_second_including_reduction": 70090.58
+      }
+    },
+    "empty_tail_crc_copy": {
+      "native": {
+        "samples": [
+          {
+            "process_seconds": 0.351152,
+            "with_reduction_seconds": 0.351317,
+            "output_bytes": 1375
+          },
+          {
+            "process_seconds": 0.330378,
+            "with_reduction_seconds": 0.330569,
+            "output_bytes": 1375
+          },
+          {
+            "process_seconds": 0.293354,
+            "with_reduction_seconds": 0.293705,
+            "output_bytes": 1375
+          },
+          {
+            "process_seconds": 0.352552,
+            "with_reduction_seconds": 0.352783,
+            "output_bytes": 1375
+          },
+          {
+            "process_seconds": 0.302305,
+            "with_reduction_seconds": 0.302492,
+            "output_bytes": 1375
+          }
+        ],
+        "median_process_seconds": 0.330378,
+        "median_with_reduction_seconds": 0.330569,
+        "rows_per_second_including_reduction": 187649.17
+      },
+      "baseline": {
+        "samples": [
+          {
+            "process_seconds": 0.994582,
+            "with_reduction_seconds": 0.998894,
+            "output_bytes": 1375
+          },
+          {
+            "process_seconds": 0.811132,
+            "with_reduction_seconds": 0.811326,
+            "output_bytes": 1375
+          },
+          {
+            "process_seconds": 0.825229,
+            "with_reduction_seconds": 0.825545,
+            "output_bytes": 1375
+          },
+          {
+            "process_seconds": 0.911737,
+            "with_reduction_seconds": 0.912075,
+            "output_bytes": 1375
+          },
+          {
+            "process_seconds": 0.849555,
+            "with_reduction_seconds": 0.84974,
+            "output_bytes": 1375
+          }
+        ],
+        "median_process_seconds": 0.849555,
+        "median_with_reduction_seconds": 0.84974,
+        "rows_per_second_including_reduction": 72999.98
+      }
+    }
+  },
+  "copy_sha256": "29e48fcf7c1d65f469318e88bcd0c5f8b69b6815a716ca689c4c2cc12aa25024",
+  "baseline_original": "exit 2 on preallocated empty chunk 480, no timing used",
+  "event_id_histogram": {
+    "1102": 1,
+    "4624": 3648,
+    "4634": 3642,
+    "4648": 27,
+    "4656": 151,
+    "4658": 129,
+    "4661": 11,
+    "4662": 32,
+    "4672": 2814,
+    "4673": 2,
+    "4688": 382,
+    "4689": 383,
+    "4696": 191,
+    "4698": 1,
+    "4720": 1,
+    "4722": 1,
+    "4724": 1,
+    "4728": 1,
+    "4737": 1,
+    "4738": 2,
+    "4768": 37,
+    "4769": 344,
+    "4770": 31,
+    "4776": 14,
+    "4780": 1,
+    "4800": 4,
+    "4801": 4,
+    "4802": 4,
+    "4803": 4,
+    "4985": 2,
+    "5140": 1537,
+    "5152": 9310,
+    "5154": 1,
+    "5156": 22517,
+    "5157": 8312,
+    "5158": 8488
+  }
+}

@@ -1,0 +1,72 @@
+#!/bin/sh
+# Compare two packs against the same immutable log files. JSON on stdout,
+# diagnostics on stderr. No persistent database or pre-existing branch.
+set -eu
+usage() {
+    echo 'usage: scripts/diff-rules sigma|vrl BEFORE AFTER [OPTIONS] -- FILE [FILE ...]' >&2
+    exit 2
+}
+[ "$#" -ge 5 ] || usage
+engine=$1
+before=$2
+after=$3
+shift 3
+case "$engine" in sigma|vrl) ;; *) usage ;; esac
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
+dbtool="${BLOODDB_BIN:-$root/../blooddb/build/blooddb}"
+if [ ! -x "$dbtool" ]; then
+    echo 'Set BLOODDB_BIN to a local BloodDB executable.' >&2
+    exit 2
+fi
+files=0
+operands=no
+for arg in "$@"; do
+    if [ "$operands" = yes ]; then
+        if [ "$arg" = - ] || [ ! -f "$arg" ]; then
+            echo "Both passes require a replayable file: $arg" >&2
+            exit 2
+        fi
+        files=$((files + 1))
+    elif [ "$arg" = - ]; then
+        echo 'Both passes require replayable files.' >&2
+        exit 2
+    elif [ "$arg" = -- ]; then
+        operands=yes
+    fi
+done
+[ "$files" -gt 0 ] || usage
+umask 077
+work=$(mktemp -d "${TMPDIR:-/tmp}/bloodlog-diff.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+# Catch common rotations and concurrent writes without reading a large
+# source twice more. Follow symlinks like the reader. Ignore access time.
+host=$(uname -s)
+log_stamps() {
+    while [ "$1" != -- ]; do shift; done
+    shift
+    case "$host" in
+        Darwin) stat -Lf '%d %i %z %.9Fm %.9Fc' -- "$@" ;;
+        Linux)  LC_ALL=C stat -Lc '%d %i %s %y %z' -- "$@" ;;
+        *) echo "Unsupported stat implementation on $host" >&2; return 2 ;;
+    esac
+}
+log_stamps "$@" > "$work/logs"
+db=$work/detections.bdb
+"$dbtool" init "$db" >/dev/null
+# Create both branches before writing, otherwise inherited hits could
+# incorrectly survive when the second pack no longer selects a row.
+for branch in before after; do
+    "$dbtool" branch "$db" create "$branch" >/dev/null
+done
+for branch in before after; do
+    if [ "$branch" = before ]; then pack=$before; else pack=$after; fi
+    "$root/bloodlog" "$engine" -r "$pack" -f blooddb -o "$work/$branch.jsonl" "$@" </dev/null
+    if ! log_stamps "$@" > "$work/observed" || ! cmp -s "$work/logs" "$work/observed"; then
+        echo 'A log input changed during comparison. Use immutable files.' >&2
+        exit 2
+    fi
+    "$dbtool" import "$db" "$work/$branch.jsonl" --id-field id --branch "$branch" >/dev/null
+done
+"$dbtool" verify "$db" >/dev/null
+"$dbtool" diff "$db" before after --values

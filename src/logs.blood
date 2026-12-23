@@ -1,0 +1,229 @@
+namespace bloodlog
+
+priv fn skip_space(s: str, mut i: u64) {
+    while i < s.len() && blank(s.byte(i)) { i += 1 }
+}
+
+priv fn word(s: str, mut i: u64) -> str {
+    skip_space(s, mut i)
+    let start = i
+    while i < s.len() && !blank(s.byte(i)) { i += 1 }
+    s[start..i].clone()
+}
+
+priv fn attr(mut buf: std.bytes.Bytes, name: str, value: str) {
+    buf.push_byte(',')
+    std.json.push_str(mut buf, name)
+    buf.push_byte(':')
+    std.json.push_str(mut buf, value)
+}
+
+priv fn start_log(mut buf: std.bytes.Bytes, s: str) {
+    buf.push_str("{\"raw\":")
+    std.json.push_str(mut buf, s)
+}
+
+// RFC 5424 permits adjacent SD elements. Keep their wire representation
+// because the same parameter name can be present in different SD-IDs.
+priv fn structured_data(s: str, mut i: u64) -> bool {
+    if i == s.len() { return false }
+    if s.byte(i) == '-' {
+        i += 1
+        return true
+    }
+    if s.byte(i) != '[' { return false }
+    while i < s.len() && s.byte(i) == '[' {
+        i += 1
+        let quoted = false
+        loop {
+            if i == s.len() { return false }
+            let c = s.byte(i)
+            i += 1
+            if c == '\\' && quoted {
+                if i == s.len() { return false }
+                i += 1
+            } else if c == '"' {
+                quoted = !quoted
+            } else if c == ']' && !quoted { break }
+        }
+    }
+    true
+}
+
+priv fn syslog(s: str, mut out: std.bytes.Bytes) -> bool {
+    let i: u64 = 0
+    start_log(mut out, s)
+    if s.starts_with("<") {
+        let end = s.find(">") ?? return false
+        if end < 2 || end > 4 { return false }
+        let priority = std.num.parse_u64(s[1..end]) ?? return false
+        if priority > 191 { return false }
+        out.push_str(",\"priority\":$priority,\"facility\":${priority / 8},\"severity\":${priority % 8}")
+        i = end + 1
+    }
+    let first = word(s, mut i)
+    if first == "1" {
+        let ts = word(s, mut i)
+        if ts != "-" && (try std.time.parse_rfc3339(ts)).is_err() { return false }
+        attr(mut out, "timestamp", ts)
+        for key in ["host", "app", "pid", "msgid"] {
+            let item = word(s, mut i)
+            if item.is_empty() { return false }
+            attr(mut out, key, item)
+        }
+        skip_space(s, mut i)
+        let begin = i
+        if !structured_data(s, mut i) { return false }
+        attr(mut out, "structured_data", s[begin..i])
+        if i < s.len() && s.byte(i) != ' ' { return false }
+    } else {
+        let ts = first.clone()
+        if first.len() == 3 && " Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec ".contains(" $first ") {
+            let day = word(s, mut i)
+            let clock = word(s, mut i)
+            let n = std.num.parse_u64(day) ?? return false
+            if n < 1 || n > 31 || clock.len() != 8 { return false }
+            if (try std.time.parse_rfc3339("2000-01-01T${clock}Z")).is_err() { return false }
+            ts = "$first $day $clock"
+        } else if (try std.time.parse_rfc3339(first)).is_err() { return false }
+        attr(mut out, "timestamp", ts)
+        let host = word(s, mut i)
+        if host.is_empty() { return false }
+        attr(mut out, "host", host)
+        skip_space(s, mut i)
+        let colon = s.find_from(":", i) ?? return false
+        if colon == i { return false }
+        let tag = s[i..colon].trim()
+        if tag.ends_with("]") {
+            let left = tag.rfind("[") ?? return false
+            if left == 0 || left + 2 >= tag.len() { return false }
+            attr(mut out, "app", tag[0..left])
+            attr(mut out, "pid", tag[left + 1..tag.len() - 1])
+        } else {
+            if tag.is_empty() { return false }
+            attr(mut out, "app", tag)
+        }
+        i = colon + 1
+    }
+    if i < s.len() && s.byte(i) == ' ' { i += 1 }
+    attr(mut out, "message", s[i..s.len()])
+    out.push_byte('}')
+    true
+}
+
+// AUDIT_INTERP_SEPARATOR starts the userspace enrichment section without
+// intervening whitespace. It is not part of the preceding kernel value.
+priv fn audit_separator(b: u8) -> bool { b == 0x1d || blank(b) }
+
+priv fn audit_value(s: str, mut at: u64) -> Option<str> {
+    if at == s.len() { return .Some("") }
+    let quote = s.byte(at)
+    if quote != '"' && quote != 39 {
+        let start = at
+        while at < s.len() && !audit_separator(s.byte(at)) { at += 1 }
+        return .Some(s[start..at].clone())
+    }
+    at += 1
+    let start = at
+    while at < s.len() {
+        if s.byte(at) == quote {
+            let value = s[start..at].clone()
+            at += 1
+            return .Some(value)
+        }
+        // The kernel logs a double quote inside an argument as hex.
+        // Backslashes inside double-quoted values are always literal.
+        if quote == 39 && s.byte(at) == '\\' && at + 1 < s.len() { at += 1 }
+        at += 1
+    }
+    .None
+}
+
+priv fn audit_hex(value: str) -> Option<str> {
+    if value.is_empty() || value.len() % 2 != 0 { return .None }
+    let decoded = std.bytes.Bytes.new()
+    let _ = decoded.push_hex_decoded(value) ?? return .None
+    .Some(decoded.to_str() ?? return .None)
+}
+
+priv fn audit_arg(name: str) -> Option<u64> {
+    if name.len() < 2 || !name.starts_with("a") { return .None }
+    .Some(std.num.parse_u64(name[1..name.len()]) ?? return .None)
+}
+
+// Kernel audit escapes only selected text fields. SYSCALL a0..a3 are
+// register values, not the argument strings from EXECVE.
+priv fn audit_text_field(kind: str, name: str) -> bool {
+    if kind == "EXECVE" && audit_arg(name).is_some() { return true }
+    match name {
+        "comm" | "exe" | "name" | "cwd" | "proctitle" | "key" | "cmd" | "acct" | "path" => true
+        _ => false
+    }
+}
+
+priv fn audit(s: str, mut out: std.bytes.Bytes) -> bool {
+    let ignored: Vec<str> = []
+    audit_record(s, mut out, mut ignored)
+}
+
+// Keep quote provenance for segmented arguments without publishing an
+// internal marker as a user-visible event field.
+priv fn audit_record(s: str, mut out: std.bytes.Bytes, mut quoted: Vec<str>) -> bool {
+    let i: u64 = 0
+    let kind = ""
+    let id = false
+    let keys: Set<str> = Set.new()
+    start_log(mut out, s)
+    for key in ["raw", "timestamp", "serial", "audit_id", "host"] { let _ = keys.insert(key.clone()) }
+    while i < s.len() {
+        while i < s.len() && audit_separator(s.byte(i)) { i += 1 }
+        let begin = i
+        while i < s.len() && s.byte(i) != '=' && !audit_separator(s.byte(i)) { i += 1 }
+        if i == s.len() { break }
+        if s.byte(i) != '=' { continue }
+        let name = s[begin..i].clone()
+        i += 1
+        if name.is_empty() { return false }
+        let literal = i < s.len() && (s.byte(i) == '"' || s.byte(i) == 39)
+        let value = audit_value(s, mut i) ?? return false
+        if name == "msg" && value.starts_with("audit(") && !id {
+            let end = value.find(")") ?? return false
+            let colon = value.find(":") ?? return false
+            if colon < 7 || colon + 1 >= end { return false }
+            let ts = epoch_ns(value[6..colon]) ?? return false
+            let serial = std.num.parse_u64(value[colon + 1..end]) ?? return false
+            attr(mut out, "timestamp", iso(ts))
+            attr(mut out, "audit_id", value[6..end])
+            out.push_str(",\"serial\":$serial")
+            id = true
+            continue
+        }
+        if name == "type" && kind.is_empty() { kind = value.clone() }
+        if !literal && audit_text_field(kind, name) {
+            if audit_hex(value) is .Some(decoded) { value = move decoded }
+        }
+        if name == "node" && !keys.contains("node") { attr(mut out, "host", value) }
+        // Duplicate names still survive verbatim in raw.
+        if keys.insert(name.clone()) {
+            if literal && kind == "EXECVE" && name.starts_with("a") && name.ends_with("]") {
+                quoted.push(name.clone())
+            }
+            attr(mut out, name, value)
+        }
+        if keys.len() > 4096 { return false }
+    }
+    out.push_byte('}')
+    !kind.is_empty() && id
+}
+
+priv fn normalize(raw: [u8], kind: Input, mut out: std.bytes.Bytes) -> bool {
+    let s = std.text.from_utf8_slice(raw) ?? return false
+    out.clear()
+    if kind == .Raw {
+        out.push_str("{\"message\":")
+        std.json.push_str(mut out, s)
+        out.push_byte('}')
+        return true
+    }
+    if kind == .Syslog { syslog(s, mut out) } else { audit(s, mut out) }
+}

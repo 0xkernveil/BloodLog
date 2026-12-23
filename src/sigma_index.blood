@@ -1,0 +1,167 @@
+namespace bloodlog
+
+// A hint is a necessary positive test, never a detection. An empty set
+// means "unknown". AND may choose either side. OR needs both sides and
+// NOT always discards the proof. The actual rule remains the final judge.
+@derive(Copy)
+priv struct Hint {
+    priv selection: u64
+    priv alternative: u64
+    priv requirement: u64
+}
+
+priv struct Necessary {
+    priv ids: Vec<str> = []
+    priv hints: Vec<Hint> = []
+}
+
+priv fn combine_necessary(mut a: Necessary, move b: Necessary, and_op: bool) {
+    if and_op {
+        if a.ids.is_empty() || (!b.ids.is_empty() && b.ids.len() < a.ids.len()) { a.ids = move b.ids }
+        if a.hints.is_empty() || (!b.hints.is_empty() && b.hints.len() < a.hints.len()) { a.hints = move b.hints }
+        return
+    }
+    if a.ids.is_empty() || b.ids.is_empty() || a.ids.len() + b.ids.len() > 256 { a.ids.clear() }
+    else {
+        for id in b.ids { if !a.ids.contains(id) { a.ids.push(id.clone()) } }
+    }
+    if a.hints.is_empty() || b.hints.is_empty() || a.hints.len() + b.hints.len() > 32 { a.hints.clear() }
+    else { for h in b.hints { a.hints.push(h) } }
+}
+
+priv fn event_ids(req: Requirement) -> Vec<str> {
+    let ids: Vec<str> = []
+    if req.tests.len() > 256 { return [] }
+    for pred in req.tests {
+        if pred.key.name != "EventID" || pred.op != .Eq || pred.unbound || pred.windash ||
+            pred.reference.is_some() || !pred.offsets.is_empty() || pred.value.is_empty() || pred.value.len() > 32 { return [] }
+        for i in 0..pred.value.len() {
+            let c = pred.value.byte(i)
+            if c < '0' || c > '9' { return [] }
+        }
+        if !ids.contains(pred.value) { ids.push(pred.value.clone()) }
+    }
+    ids
+}
+
+priv fn selection_necessary(sel: Selection, index: u64) -> Necessary {
+    let out = Necessary {}
+    for j in 0..sel.alternatives.len() {
+        let term = Necessary {}
+        for k in 0..sel.alternatives[j].fields.len() {
+            let req = sel.alternatives[j].fields[k]
+            if term.ids.is_empty() { term.ids = event_ids(req) }
+            if term.hints.is_empty() && (req.slot < 256 || req.hint_slot < 256) && req.tests[0].key.name != "EventID" {
+                term.hints.push(Hint { selection: index, alternative: j, requirement: k })
+            }
+        }
+        if j == 0 { out = move term } else { combine_necessary(mut out, move term, false) }
+    }
+    out
+}
+
+priv fn necessary(rule: Rule) -> Necessary {
+    let stack: Vec<Necessary> = []
+    for op in rule.code {
+        match op {
+            .Test { index } => {
+                let term = Necessary {}
+                let first = true
+                for n in rule.refs[index].indices {
+                    let child = selection_necessary(rule.selections[n], n)
+                    if first { term = move child } else { combine_necessary(mut term, move child, rule.refs[index].all) }
+                    first = false
+                }
+                stack.push(move term)
+            }
+            .And | .Or => {
+                let rhs = stack.try_pop() ?? return Necessary {}
+                if stack.is_empty() { return Necessary {} }
+                let last = stack.len() - 1
+                combine_necessary(mut stack[last], move rhs, op == .And)
+            }
+            .Not => {
+                if stack.is_empty() { return Necessary {} }
+                let last = stack.len() - 1
+                stack[last] = Necessary {}
+            }
+            .Open => return Necessary {}
+        }
+    }
+    stack.try_pop() ?? Necessary {}
+}
+
+priv struct Profile {
+    priv all: Vec<u64> = []
+    priv general: Vec<u64> = []
+    priv by_id: Map<str, Vec<u64>> = Map.new()
+}
+
+priv fn plan_profiles(mut p: Plan) {
+    let lookup: Map<str, u64> = Map.new()
+    for i in 0..p.rules.len() {
+        let sig = std.bytes.Bytes.new()
+        for source in p.rules[i].sources {
+            sig.push_str(source.key.name)
+            sig.push_byte(':')
+            std.json.push_str(mut sig, source.value)
+        }
+        let name = sig.to_str() ?? ""
+        let group = lookup.get(name) ?? p.profiles.len()
+        if group == p.profiles.len() {
+            lookup.insert(move name, group)
+            p.profiles.push(Profile {})
+        }
+        let proof = necessary(p.rules[i])
+        if !proof.hints.is_empty() { p.indexed_literals += 1 }
+        p.rules[i].hints = move proof.hints
+        p.profiles[group].all.push(i)
+        if proof.ids.is_empty() { p.profiles[group].general.push(i) }
+        else {
+            p.indexed_ids += 1
+            for id in proof.ids {
+                if !p.profiles[group].by_id.modify(id, { mut v => v.push(i) }) {
+                    p.profiles[group].by_id.insert(id.clone(), [i])
+                }
+            }
+        }
+    }
+}
+
+// Exact numeric spellings are indexed. Arrays can satisfy several different
+// IDs in the same rule and so use the whole matching source profile.
+priv fn indexed_route(mut cache: Vec<Routing>, p: Plan, row: std.json.DocNode) -> u64 {
+    let id = ""
+    let broad = false
+    if row.get("EventID") is .Some(v) {
+        if v.is_array() || v.raw_bytes().len() > 128 { broad = true }
+        else if v.is_number() || v.is_str() { id = as_text(v) }
+    }
+    let key = ""
+    if routing_key(row) is .Some(signature) {
+        let prefix = if broad { "*" } else { "=" }
+        key = "$prefix${id.len()}:$id$signature"
+        for j in 0..cache.len() { if cache[j].key == key { return j } }
+    }
+    let entry = Routing { key: move key }
+    let sorted: Vec<u64> = []
+    for profile in p.profiles {
+        let verified = source_ok(row, p.rules[profile.all[0]]) ?? continue
+        if p.strict_source && !verified { continue }
+        let flag: u64 = if verified { 1 } else { 0 }
+        if broad {
+            for i in profile.all { sorted.push(2 * i + flag) }
+        } else {
+            for i in profile.general { sorted.push(2 * i + flag) }
+            if profile.by_id.get_view(id) is .Some(ids) {
+                for j in 0..ids.len() { sorted.push(2 * ids[j] + flag) }
+            }
+        }
+    }
+    // Preserve file order even when category is an array or labels are absent.
+    sorted.sort()
+    for n in sorted { entry.candidates.push(Candidate { index: n / 2, verified: n % 2 == 1 }) }
+    if cache.len() >= 32 { cache.clear() }
+    cache.push(move entry)
+    cache.len() - 1
+}

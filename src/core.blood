@@ -1,0 +1,153 @@
+namespace bloodlog
+
+/// Version string shared with the launcher.
+pub fn version() -> str { VERSION }
+
+/// Inputs are normalized objects. Rules and correlations are YAML text,
+/// never file names. A batch ends at a record boundary, not at arbitrary
+/// transport offsets. No CLI parser or process is involved.
+pub enum Analysis {
+    Events,
+    Sigma { rules: str },
+    SigmaWindow { rules: str, correlation: str },
+    Threshold { by: str, within: str, count: u64 },
+    Sequence { by: str, within: str, first: str, then: str },
+    ProcessTree
+}
+
+pub struct EngineOptions {
+    pub source: str = "memory"
+    pub predicate: str = ""
+    pub select: str = ""
+    pub time_field: str = ""
+    pub strict_source: bool = false
+    pub skip_invalid: bool = false
+    pub watermark: str = ""
+    pub drop_late: bool = false
+    pub cooldown: str = ""
+    pub max_keys: u64 = 100000
+    pub max_pending: u64 = 1000000
+    pub max_reorder: u64 = 100000
+}
+
+pub struct RunStats {
+    pub rows: u64
+    pub emitted: u64
+    pub matched: u64
+    pub detections: u64
+    pub invalid: u64
+    pub unkeyed: u64
+    pub late: u64
+    pub suppressed: u64
+    pub orphans: u64
+    pub vrl_filtered: u64
+    pub vrl_errors: u64
+    pub vrl_aborted: u64
+}
+
+/// Single-stream reducer. Use a new engine for an independent stream.
+pub struct Engine {
+    priv plan: Plan
+    priv state: Reducer
+    priv offset: u64 = 0
+    priv failed: bool = false
+}
+
+priv fn prepare_plan(mut p: Plan) fails { Problem } {
+    if db_format(p.output) { prepare_db(mut p)? }
+    plan_fields(mut p)
+}
+
+priv fn close_query(mut state: Reducer, p: Plan) -> str needs { std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    if p.watermark > 0 { release_ready(mut state, p, std.i64.MAX)? }
+    finish_query(mut state, p)?
+}
+
+priv fn inline_rules(mut p: Plan, yaml_text: str) fails { Problem } {
+    p.action = .Sigma
+    load_bound_rules(mut p.rules, yaml_text, p.bindings)?
+    if p.rules.is_empty() { fail Problem { message: "expected one or more Sigma rules" } }
+}
+
+/// Build a pipeline once. Results are NDJSON on the caller's Stdio service.
+/// A custom service may consume output chunks or collect them in memory.
+pub fn Engine.new(analysis: Analysis, opts: EngineOptions) -> Engine fails { Problem } {
+    if opts.source.is_empty() { fail Problem { message: "empty source name" } }
+    if opts.max_keys == 0 || opts.max_keys > 10000000 || opts.max_pending == 0 || opts.max_pending > 10000000 ||
+        opts.max_reorder == 0 || opts.max_reorder > 1000000 { fail Problem { message: "invalid engine capacity" } }
+    let p = Plan { paths: [opts.source.clone()], threads: 1, skip: opts.skip_invalid, strict_source: opts.strict_source,
+        max_keys: opts.max_keys, max_pending: opts.max_pending, max_reorder: opts.max_reorder, drop_late: opts.drop_late }
+    if !opts.predicate.is_empty() { p.filter = Matcher.compile(opts.predicate)? }
+    if !opts.time_field.is_empty() { p.time_key = .Some(field(opts.time_field)?) }
+    if !opts.watermark.is_empty() { p.watermark = duration(opts.watermark)? }
+    if !opts.cooldown.is_empty() { p.cooldown = duration(opts.cooldown)? }
+    match analysis {
+        .Events => {}
+        .Sigma { rules } => inline_rules(mut p, rules)?
+        .SigmaWindow { rules, correlation } => {
+            inline_rules(mut p, rules)?
+            compile_window(mut p, correlation)?
+        }
+        .Threshold { by, within, count } => {
+            if count == 0 || count > p.max_pending { fail Problem { message: "threshold outside capacity" } }
+            p.action = .Correlate
+            p.groups = field_list(by)?
+            p.within = duration(within)?
+            p.threshold = count
+        }
+        .Sequence { by, within, first, then } => {
+            p.action = .Correlate
+            p.groups = field_list(by)?
+            p.within = duration(within)?
+            p.first = Matcher.compile(first)?
+            p.second = Matcher.compile(then)?
+        }
+        .ProcessTree => p.action = .Tree
+    }
+    if !opts.select.is_empty() {
+        if p.action != .Scan && p.action != .Sigma { fail Problem { message: "projection requires events or Sigma" } }
+        p.columns = field_list(opts.select)?
+    }
+    if p.strict_source && p.action != .Sigma && p.window.is_none() { fail Problem { message: "strict source requires Sigma" } }
+    if p.watermark > 0 && p.action != .Correlate { fail Problem { message: "watermark requires a correlation" } }
+    if p.drop_late && p.watermark == 0 { fail Problem { message: "dropping late records requires a watermark" } }
+    if p.cooldown > 0 && p.threshold == 0 { fail Problem { message: "cooldown requires a count threshold" } }
+    prepare_plan(mut p)?
+    let state = Reducer { writer: start(p) }
+    Engine { plan: move p, state: move state }
+}
+
+pub fn Engine.stats(e: Engine) -> RunStats {
+    RunStats { rows: e.state.rows, emitted: e.state.writer.emitted, matched: e.state.matched,
+        detections: e.state.detections, invalid: e.state.invalid, unkeyed: e.state.unkeyed,
+        late: e.state.reorder.late, suppressed: e.state.suppressed, orphans: e.state.forest.orphans,
+        vrl_filtered: e.state.vrl.filtered, vrl_errors: e.state.vrl.errors, vrl_aborted: e.state.vrl.aborted }
+}
+
+priv fn begin_batch(mut e: Engine, size: u64) fails { Problem } {
+    if e.failed { fail Problem { message: "cannot reuse a failed stream" } }
+    e.failed = true
+    if size > MAX_RECORD + 1 { fail Problem { message: "split input at a record boundary before 8 MiB" } }
+}
+
+priv fn complete_batch(mut e: Engine, move part: Partial) needs { std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    merge_part(mut e.state, e.plan, part, e.plan.paths[0], e.offset)?
+    e.offset += part.lines
+    flush(mut e.state.writer)?
+    e.failed = false
+}
+
+/// Feed complete NDJSON records (a final LF is optional). State, record
+/// numbers and timestamps persist. A failed stream must be discarded.
+pub fn Engine.push(mut e: Engine, bytes: [u8]) needs { std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    begin_batch(mut e, bytes.len())?
+    let part = scan_part(bytes, e.plan)
+    complete_batch(mut e, move part)?
+}
+
+/// Drain the event-time buffer, emit remaining records and consume the stream.
+pub fn Engine.finish(move e: Engine) -> RunStats needs { std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    if e.failed { fail Problem { message: "cannot finish a failed stream" } }
+    let _ = close_query(mut e.state, e.plan)?
+    e.stats()
+}

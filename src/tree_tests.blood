@@ -1,0 +1,52 @@
+namespace bloodlog
+
+test "tree scopes PIDs by host, retains stable lineage on reuse and honors GUIDs" {
+    provide { std.sys.Stdio.Null } {
+        let p = options(["tree"])?
+        let r = scan_part(r#"{"host":"A","pid":10,"ppid":0,"ProcessGuid":"g1"}
+{"host":"B","pid":12,"ppid":10}
+{"host":"A","pid":12,"ppid":10,"ParentProcessGuid":"G1"}
+{"host":"A","pid":10,"ppid":0,"ProcessGuid":"g2"}
+{"host":"A","pid":13,"ppid":10,"ParentProcessGuid":"g1"}
+{"host":"A","pid":10,"action":"exit","ProcessGuid":"g1"}
+{"host":"A","pid":14,"ppid":10}
+{"host":"A","pid":10,"action":"exit","ProcessGuid":"g2"}
+{"host":"A","pid":15,"ppid":10}"#, p)
+        let state = Reducer { writer: start(p) }
+        merge_part(mut state, p, r, "test", 0)?
+        let log = state.writer.buffer.to_str()?
+        assert log.contains(r#""node":3,"parent":1,"depth":1,"link":"guid""#)
+        assert log.contains(r#""node":7,"parent":4,"depth":1,"link":"pid""#)
+        assert state.forest.orphans == 3 && state.forest.reused == 1
+        assert state.forest.exits == 1 && state.writer.emitted == 7
+    }
+}
+
+test "audit syscall numbers require matching architecture and successful exec" {
+    let p = options(["tree"])?
+    for pair in ["c00000b7 221","aarch64 281","arm64 221","0xC00000B7 281","x86_64 59","c000003e 322"] {
+        let fields = pair.split(" ")
+        let data = "type=SYSCALL msg=audit(1710000000.017:123): arch=${fields[0]} syscall=${fields[1]} pid=27 ppid=1"
+        assert scan_source(data, p, .Audit).processes.len() == 1
+        assert scan_source("$data success=no", p, .Audit).processes.len() == 0
+    }
+    for pair in ["c00000b7 59","x86_64 221","aarch64 322","c000003e 281","unknown 59"] {
+        let fields = pair.split(" ")
+        let data = "type=SYSCALL msg=audit(1710000000.017:123): arch=${fields[0]} syscall=${fields[1]} pid=27 ppid=1"
+        assert scan_source(data, p, .Audit).processes.len() == 0
+    }
+}
+
+test "tree Windows Security hex PIDs and auditd EXECVE syscall" {
+    provide { std.sys.Stdio.Null } {
+        let p = options(["tree", "-f", "tree"])?
+        let r = scan_part(r#"{"EventID":4688,"NewProcessId":"0x10","ProcessId":"0x0","NewProcessName":"parent"}
+{"EventID":4688,"NewProcessId":"0x11","ProcessId":"0x10","NewProcessName":"child"}"#, p)
+        let state = Reducer { writer: start(p) }
+        merge_part(mut state, p, r, "test", 0)?
+        draw_tree(mut state.writer, state.forest.outline)?
+        assert state.writer.buffer.to_str()?.contains("└─ #2 \"\" [17] \"child\" (parent #1)")
+        let audit = scan_source("type=SYSCALL msg=audit(1710000000.017:123): syscall=59 pid=27 ppid=1 exe=\"/bin/echo\"", p, .Audit)
+        assert audit.processes.len() == 1
+    }
+}

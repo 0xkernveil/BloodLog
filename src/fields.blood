@@ -1,0 +1,71 @@
+namespace bloodlog
+
+/// Query compilation or execution failed. The message includes input
+/// position for failures associated with a particular record.
+pub struct Problem {
+    pub message: str
+}
+
+priv struct Field {
+    priv name: str
+    priv parts: Vec<str>
+}
+
+priv fn field(name: str) -> Field fails { Problem } {
+    let parts = name.split(".")
+    if name.is_empty() || parts.contains("") || parts.len() > 64 {
+        fail Problem { message: "invalid field path '$name'" }
+    }
+    Field { name: name.clone(), parts: move parts }
+}
+
+// An exact top-level key wins over a dotted traversal. Numeric path
+// components address array elements only when their parent is an array.
+priv fn lookup<T>(row: std.json.DocNode, key: Field, read: (std.json.DocNode) -> T from {}) -> Option<T> from {} {
+    if row.get(key.name) is .Some(v) { return .Some(read(v)) }
+    if key.parts.len() == 1 { return .None }
+    descend(row, key, 0, read)
+}
+
+priv fn descend<T>(node: std.json.DocNode, key: Field, i: u64, read: (std.json.DocNode) -> T from {}) -> Option<T> from {} {
+    if i == key.parts.len() { return .Some(read(node)) }
+    if node.is_array() {
+        let at = std.num.parse_u64(key.parts[i]) ?? return .None
+        return descend(node.at(at) ?? return .None, key, i + 1, read)
+    }
+    descend(node.get(key.parts[i]) ?? return .None, key, i + 1, read)
+}
+
+priv fn text_field(row: std.json.DocNode, key: Field) -> Option<str> {
+    lookup(row, key) { v => as_text(v) }
+}
+
+priv fn as_text(value: std.json.DocNode) -> str {
+    if value.is_str() { return value.as_str() ?? "" }
+    std.text.from_utf8_slice(value.raw_bytes()) ?? ""
+}
+
+priv fn project(mut into: std.bytes.Bytes, row: std.json.DocNode, keys: Vec<Field>) {
+    into.push_byte('{')
+    for i in 0..keys.len() {
+        if i > 0 { into.push_byte(',') }
+        std.json.push_str(mut into, keys[i].name)
+        into.push_byte(':')
+        let found = lookup(row, keys[i]) { v => into.push_bytes(v.raw_bytes()) }
+        if found.is_none() {
+            into.push_str("null")
+        }
+    }
+    into.push_byte('}')
+}
+
+priv fn field_list(names: str) -> Vec<Field> fails { Problem } {
+    let keys: Vec<Field> = []
+    let seen: Set<str> = Set.new()
+    for part in names.split(",") {
+        let name = part.trim()
+        if !seen.insert(name.clone()) { fail Problem { message: "duplicate field '$name'" } }
+        keys.push(field(name)?)
+    }
+    keys
+}

@@ -1,0 +1,9 @@
+node=lab-arm type=SYSCALL msg=audit(1710000000.017:123): arch=c00000b7 syscall=221 success=yes exit=0 a0=414243 ppid=1 pid=27 comm="runner" exe="/opt/demo/runner"
+node=lab-arm type=EXECVE msg=audit(1710000000.017:123): argc=2 a0="runner" a1=73616D706C652066696C65
+node=lab-arm type=CWD msg=audit(1710000000.017:123): cwd="/opt/demo"
+node=lab-arm type=PATH msg=audit(1710000000.017:123): item=0 name=2F6F70742F64656D6F2F72756E6E6572 nametype=NORMAL
+node=lab-arm type=PROCTITLE msg=audit(1710000000.017:123): proctitle=72756E6E65720073616D706C652066696C65
+node=lab-arm type=EOE msg=audit(1710000000.017:123):
+node=lab-arm type=SYSCALL msg=audit(1710000001.410:124): arch=aarch64 syscall=281 success=yes exit=0 ppid=27 pid=28 comm=6563686F exe="/usr/bin/echo"
+node=lab-arm type=EXECVE msg=audit(1710000001.410:124): argc=2 a0="echo" a1="hello"
+node=lab-arm type=EOE msg=audit(1710000001.410:124):

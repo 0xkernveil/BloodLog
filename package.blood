@@ -1,0 +1,15 @@
+Package {
+    name: "bloodlog"
+    entry: "bloodlog.main"
+    ffi: Ffi {
+        symbols: ["bl_vrl_open", "bl_vrl_close", "bl_vrl_scratch", "bl_vrl_release", "bl_vrl_compile", "bl_vrl_apply", "bl_vrl_read", "bl_vrl_detect", "bl_evtx_open", "bl_evtx_read", "bl_evtx_close"]
+        common: Link { c_sources: ["vrl/loader.c", "evtx/loader.c"], c_flags: ["-std=c11", "-Wall", "-Wextra"] }
+        linux: Link { libs: ["dl"] }
+    }
+    deps: [
+        Dep { name: "csv", source: .Blood }
+        Dep { name: "parquet", source: .Blood }
+        Dep { name: "regex", source: .Blood }
+        Dep { name: "yaml", source: .Blood }
+    ]
+}

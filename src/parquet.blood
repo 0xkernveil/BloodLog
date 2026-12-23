@@ -1,0 +1,84 @@
+namespace bloodlog
+
+@derive(Copy, Eq)
+priv enum ParquetMode { Auto, Rows, Native }
+
+// Native filtering is explicit. Blood 0.0.19 does not expose every Parquet
+// logical annotation, so an INT64 may otherwise be a timestamp. General
+// queries retain the logical types from the Arrow adapter.
+priv fn bind_column(meta: parquet.FileMetaData, pred: Predicate) -> parquet.Predicate fails { Problem } {
+    let name = pred.key.name.clone()
+    let index = parquet.find_column(meta, name) ?? fail Problem { message: "no flat Parquet column '$name'" }
+    let op: parquet.CmpOp = match pred.op {
+        .Eq => .Eq
+        .Ne => .Ne
+        .Lt => .Lt
+        .Le => .Le
+        .Gt => .Gt
+        .Ge => .Ge
+        _ => fail Problem { message: "use --parquet-mode rows for this operator" }
+    }
+    if pred.insensitive { fail Problem { message: "native Parquet comparisons are case sensitive" } }
+    let col = meta.leaves[index]
+    let annotation = meta.schema[index + 1].converted_type ?? -1
+    let value: parquet.PredValue = if col.phys_type == .ByteArray && annotation == 0 && !col.is_non_lex_bytes {
+        if op != .Eq && op != .Ne { fail Problem { message: "native UTF-8 comparison requires = or !=" } }
+        .Bytes { v: std.bytes.of_str(pred.value) }
+    } else if (col.phys_type == .Int32 || col.phys_type == .Int64) && !col.is_unsigned &&
+              !col.is_non_lex_bytes && (annotation == -1 || (annotation >= 15 && annotation <= 18)) {
+        let v = std.num.parse_i64(pred.value) ?? fail Problem { message: "native integer predicate requires a signed integer" }
+        if (op == .Eq || op == .Ne) && "$v" != pred.value { fail Problem { message: "use canonical decimal integers for equality" } }
+        .Int { v }
+    } else {
+        fail Problem { message: "unsupported native Parquet type for '$name'; use --parquet-mode rows" }
+    }
+    parquet.Predicate { col_index: index, op, value: move value }
+}
+
+priv fn count_parquet(mut state: Reducer, p: Plan, name: str) -> bool needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    if name == "-" { fail Problem { message: "Parquet requires a seekable file" } }
+    if p.parquet_mode == .Rows || has_vrl(p.remap) { return false }
+    if p.action != .Count || p.since.is_some() || p.until.is_some() {
+        if p.parquet_mode == .Native { fail Problem { message: "native Parquet mode requires count without a time range" } }
+        return false
+    }
+    if !p.filter.code.is_empty() && p.parquet_mode == .Auto { return false }
+    let map = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(name))?
+    defer { std.ReadMap.close(move map) ?? () }
+    let bytes = map.view_of()
+    let meta = parquet.read_metadata_slice(bytes) ?? {
+        if p.parquet_mode == .Auto { return false }
+        fail Problem { message: "$name: invalid or unsupported flat Parquet metadata" }
+    }
+    let total = meta.num_rows.to_u64()
+    let left = total
+    let names: Set<str> = Set.new()
+    for col in meta.leaves {
+        if !names.insert(col.name.clone()) { fail Problem { message: "$name: duplicate Parquet column name" } }
+    }
+    for rg in meta.row_groups {
+        let n = rg.num_rows.to_u64()
+        if n > left { fail Problem { message: "$name: inconsistent Parquet row counts" } }
+        left -= n
+        for col in rg.columns {
+            if col.file_path.is_some() { fail Problem { message: "$name: external column chunks unsupported" } }
+        }
+    }
+    if left != 0 { fail Problem { message: "$name: inconsistent Parquet row counts" } }
+    let matched = total
+    if !p.filter.code.is_empty() {
+        for op in p.filter.code {
+            if !(op is .Test { .. }) && op != .And { fail Problem { message: "native Parquet predicates support AND only" } }
+        }
+        let filters: Vec<parquet.Predicate> = []
+        for pred in p.filter.predicates { filters.push(bind_column(meta, pred)?) }
+        let sums: Vec<u64> = []
+        let result = parquet.filter_sum_slice(bytes, meta, filters, sums) ?? fail Problem { message: "$name: unsupported or invalid Parquet pages" }
+        matched = result.count
+    }
+    if state.rows > std.u64.MAX - total { fail Problem { message: "total row count overflow" } }
+    state.rows += total
+    state.matched += matched
+    state.native_parquet += 1
+    true
+}

@@ -1,0 +1,24 @@
+namespace bloodlog
+
+test "boolean expressions and numeric comparisons" {
+    let doc = std.json.Doc.parse(r#"{"n":42,"name":"Beta Alpha","tags":["abc","xyz"],"is":null}"#)?
+    let row = doc.root()
+    assert Matcher.compile("n >= 40 and (not n = 20 or name = bad)")?.matches(row)
+    assert !Matcher.compile("not(n > 20 and n < 80) or name = x")?.matches(row)
+    assert Matcher.compile("name icontains 'a a' and name endswith Alpha and is=null and other missing")?.matches(row)
+    assert Matcher.compile("tags=xyz and not name='Beta''s'")?.matches(row)
+    assert !Matcher.compile("is != null or other != xxx")?.matches(row)
+}
+
+test "regex compiles once" {
+    let doc = std.json.Doc.parse(r#"{"message":"job #103"}"#)?
+    assert Matcher.compile("message ~ '#[0-9]+'")?.matches(doc.root())
+    assert !Matcher.compile("message ~ '^#'")?.matches(doc.root())
+}
+
+test "malformed predicates fail before scanning" {
+    for s in ["a", "foo ? 4", "a=2 and", "not ()", "k=1)", "(k = 1", "x ~ '['", "n > z",
+              "field = )", ", = value", "field = ,", "field = =", "key 'contains' text"] {
+        assert (try Matcher.compile(s)).is_err()
+    }
+}

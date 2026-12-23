@@ -1,0 +1,180 @@
+namespace bloodlog
+
+// Structured inputs are converted to bounded batches of JSON objects. This
+// gives every reader exactly the same predicate and projection semantics.
+@derive(Copy, Eq)
+priv enum JsonPhase { Start, First, Object, Comma, Done }
+
+priv struct JsonReader {
+    priv phase: JsonPhase = .Start
+    priv array: bool = false
+    priv framer: std.json.Framer = std.json.Framer.with_options(std.json.FramerOptions { max_value_bytes: .Some(MAX_RECORD) })
+    priv seen: u64 = 0
+}
+
+priv fn append_json(mut lines: std.bytes.Bytes, raw: [u8]) {
+    // The framer already validated the JSON. Unescaped CR and LF are
+    // whitespace here and may not occur inside a JSON string.
+    let start: u64 = 0
+    while start < raw.len() {
+        let end = std.bytes.find_byte2(raw, start, raw.len(), '\r', '\n')
+        lines.push_bytes(raw[start..end])
+        if end == raw.len() { break }
+        lines.push_byte(' ')
+        start = end + 1
+    }
+    lines.push_byte('\n')
+}
+
+priv fn feed_json(mut reader: JsonReader, chunk: [u8], mut lines: std.bytes.Bytes, name: str) fails { Problem } {
+    let i: u64 = 0
+    while i < chunk.len() {
+        if reader.phase != .Object {
+            let b = chunk[i]
+            if blank(b) {
+                i += 1
+                continue
+            }
+            if reader.phase == .Start && b == '[' {
+                reader.array = true
+                reader.phase = .First
+                i += 1
+                continue
+            }
+            if (reader.phase == .First || reader.phase == .Comma) && b == ']' {
+                reader.phase = .Done
+                i += 1
+                continue
+            }
+            if reader.phase == .Comma {
+                if b != ',' { fail Problem { message: "$name: expected comma or closing bracket after object ${reader.seen}" } }
+                reader.phase = .Object
+                i += 1
+                continue
+            }
+            if reader.phase == .Done { fail Problem { message: "$name: trailing content after JSON document" } }
+            reader.phase = .Object
+        }
+        if reader.framer.is_idle() {
+            if blank(chunk[i]) {
+                i += 1
+                continue
+            }
+            if chunk[i] != '{' { fail Problem { message: "$name: expected JSON object ${reader.seen + 1}" } }
+        }
+        let rest = chunk[i..chunk.len()]
+        match reader.framer.feed(rest) {
+            .Value { span, consumed } => {
+                append_json(mut lines, reader.framer.value(rest, span))
+                reader.seen += 1
+                i += consumed
+                reader.phase = if reader.array { .Comma } else { .Done }
+            }
+            .NeedMore => return
+            .Invalid { at, reason } => fail Problem { message: "$name: invalid JSON at object ${reader.seen + 1} ($reason)" }
+            .Eof => break
+        }
+    }
+}
+
+priv fn stream_json(mut state: Reducer, p: Plan, name: str, fd: Option<std.os.Fd>) needs { VrlHost, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Problem, std.sys.IoError } {
+    let reader = JsonReader {}
+    let chunk = std.bytes.Bytes.with_capacity(65536)
+    let lines = std.bytes.Bytes.new()
+    let offset: u64 = 0
+    let first = true
+    loop {
+        chunk.clear()
+        if read_text_chunk(fd, mut chunk, mut first)? == 0 { break }
+        feed_json(mut reader, chunk.view_of(), mut lines, name)?
+        if lines.len() >= BATCH || fd.is_none() {
+            batch(mut state, p, lines.view_of(), name, mut offset)?
+            lines.clear()
+            if fd.is_none() { flush(mut state.writer)? }
+        }
+    }
+    if reader.phase != .Done { fail Problem { message: "$name: incomplete JSON document" } }
+    batch(mut state, p, lines.view_of(), name, mut offset)?
+}
+
+priv fn csv_header(record: csv.OwnedRecord, name: str) -> Vec<str> fails { Problem } {
+    let headers: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for i in 0..record.len() {
+        let key = std.text.from_utf8_slice(record.field(i)) ?? fail Problem { message: "$name: invalid UTF-8 header" }
+        if key.is_empty() || !seen.insert(key.clone()) { fail Problem { message: "$name: duplicate or empty CSV header" } }
+        headers.push(move key)
+    }
+    headers
+}
+
+priv fn csv_line(mut lines: std.bytes.Bytes, record: csv.OwnedRecord, keys: Vec<str>) -> bool {
+    if keys.len() != record.len() { return false }
+    let base = lines.len()
+    lines.push_byte('{')
+    for i in 0..keys.len() {
+        if i > 0 { lines.push_byte(',') }
+        let value = record.field(i)
+        if (try std.bytes.validate_utf8(value)).is_err() {
+            lines.truncate(base)
+            return false
+        }
+        std.json.push_str(mut lines, keys[i])
+        lines.push_byte(':')
+        std.json.push_str_bytes(mut lines, value)
+    }
+    lines.push_str("}\n")
+    true
+}
+
+priv fn stream_csv(mut state: Reducer, p: Plan, name: str, fd: Option<std.os.Fd>) needs { VrlHost, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Problem, std.sys.IoError } {
+    let r = csv.StreamReader.new(csv.Options { strict_quotes: true, max_field_bytes: MAX_RECORD, max_fields_per_row: 4096 })
+    let rec = csv.OwnedRecord.new()
+    let chunk = std.bytes.Bytes.with_capacity(65536)
+    let lines = std.bytes.Bytes.new()
+    let keys: Vec<str> = []
+    let offset: u64 = 0
+    let first = true
+    loop {
+        chunk.clear()
+        let n = read_text_chunk(fd, mut chunk, mut first)?
+        if n == 0 {
+            r.finish()
+        } else {
+            r.feed(chunk.view_of())
+        }
+        loop {
+            let line = r.line()
+            let step = r.next_record(mut rec) ?? fail Problem { message: "$name:$line: malformed CSV or record limit exceeded" }
+            if !(step is .Row { .. }) { break }
+            if rec.is_empty() { continue }
+            if rec.raw().len() > MAX_RECORD { fail Problem { message: "$name:$line: CSV record exceeds 8 MiB" } }
+            if keys.is_empty() {
+                keys = csv_header(rec, name)?
+                continue
+            }
+            if !csv_line(mut lines, rec, keys) {
+                if !p.skip { fail Problem { message: "$name:$line: invalid UTF-8 or wrong CSV column count" } }
+                // Earlier valid records still belong before this skipped row.
+                batch(mut state, p, lines.view_of(), name, mut offset)?
+                lines.clear()
+                offset += 1
+                state.rows += 1
+                state.invalid += 1
+                continue
+            }
+            if lines.len() >= BATCH {
+                batch(mut state, p, lines.view_of(), name, mut offset)?
+                lines.clear()
+            }
+        }
+        if r.buffered_bytes() > MAX_RECORD { fail Problem { message: "$name: CSV record exceeds 8 MiB" } }
+        if fd.is_none() || n == 0 {
+            batch(mut state, p, lines.view_of(), name, mut offset)?
+            lines.clear()
+            if fd.is_none() { flush(mut state.writer)? }
+        }
+        if n == 0 { break }
+    }
+    if keys.is_empty() { fail Problem { message: "$name: missing CSV header" } }
+}

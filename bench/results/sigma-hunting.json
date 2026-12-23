@@ -1,0 +1,24 @@
+{
+  "repository": "https://github.com/SigmaHQ/sigma",
+  "revision": "7e5653f48a85fd2e12f79f2ead7451776e49dce0",
+  "folder": "rules-threat-hunting",
+  "static": {
+    "files": 141,
+    "compiled_rules": 141,
+    "rejected_files": 0
+  },
+  "static_bindings": {},
+  "strict_source": true,
+  "evtx": {
+    "cases": 12,
+    "unique_rules": 12,
+    "expected_exact_count": 11,
+    "expected_at_least_one": 1,
+    "passed": 12,
+    "failed": 0,
+    "records": 12,
+    "hits": 12,
+    "source_verified_hits": 12
+  },
+  "failures": []
+}

@@ -1,0 +1,144 @@
+namespace bloodlog
+
+// This is an interchange format. No database or BloodDB package is needed
+// to produce it. Keep raw source paths exactly as supplied to the reader.
+priv fn db_format(format: Output) -> bool {
+    format == .BloodDb || format == .BloodDbBatch
+}
+
+priv fn prepare_db(mut p: Plan) fails { Problem } {
+    let ids: Set<str> = Set.new()
+    if p.action == .Sigma {
+        for rule in mut p.rules {
+            if rule.id.is_empty() {
+                rule.id = if !rule.name.is_empty() { rule.name.clone() } else { rule.title.clone() }
+            }
+            if !ids.insert(rule.id.clone()) { fail Problem { message: "duplicate BloodDB rule ID: ${rule.id}" } }
+        }
+    } else if p.action == .VrlRules {
+        for rule in p.remap.rules {
+            if rule.storage_id.is_empty() || !ids.insert(rule.storage_id.clone()) {
+                fail Problem { message: "empty or duplicate BloodDB VRL rule ID: ${rule.storage_id}" }
+            }
+        }
+    } else if p.correlation_id.is_empty() {
+        p.correlation_id = ad_hoc_id(p)
+    }
+}
+
+// Identical detections should have the same key across jobs, projections,
+// rule edits and buffer boundaries. Length prefixes avoid delimiter ambiguity.
+priv fn db_component(mut b: std.bytes.Bytes, value: str) {
+    b.push_u64_le(value.len())
+    b.push_str(value)
+}
+
+// Query identity is independent of option order, output limits, input files
+// and worker count. Supply --rule-id to keep one identity across rule edits.
+priv fn ad_hoc_id(p: Plan) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("bloodlog/query/v1")
+    db_component(mut b, p.filter.expression)
+    db_component(mut b, p.first.expression)
+    db_component(mut b, p.second.expression)
+    db_component(mut b, "${p.threshold}:${p.within}:${p.cooldown}")
+    if p.time_key is .Some(f) { db_component(mut b, f.name) } else { db_component(mut b, "") }
+    for key in p.groups { db_component(mut b, key.name) }
+    let digest = std.enc.hex_32(std.hash.blake3(b.view_of()))
+    "query_$digest"
+}
+
+priv fn db_id(kind: str, rule: str, path: str, record: u64) -> str {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("bloodlog/v1")
+    db_component(mut bytes, kind)
+    db_component(mut bytes, rule)
+    db_component(mut bytes, path)
+    bytes.push_u64_le(record)
+    let digest = std.enc.hex_32(std.hash.blake3(bytes.view_of()))
+    "bl1_$digest"
+}
+
+priv fn db_header(mut b: std.bytes.Bytes, format: Output, id: str, schema: str) -> u64 {
+    if format == .BloodDbBatch {
+        b.push_str("{\"op\":\"put\",\"id\":\"$id\",\"doc\":")
+    }
+    let offset = b.len()
+    b.push_str("{\"id\":\"$id\",\"schema\":\"bloodlog.${schema}.v1\",")
+    offset
+}
+
+// BloodDB validates signed 64-bit integers, finite floats and distinct keys
+// at every level. Refuse incompatible projections without coercing evidence.
+priv fn db_number(value: std.json.DocNode) fails { Problem } {
+    let raw = value.raw_bytes()
+    if raw.len() > 128 { fail Problem { message: "BloodDB number exceeds 128 bytes" } }
+    let fractional = false
+    let nonzero = false
+    for ch in raw {
+        if ch == 'e' || ch == 'E' { fractional = true; break }
+        if ch == '.' { fractional = true }
+        if ch >= '1' && ch <= '9' { nonzero = true }
+    }
+    if fractional {
+        let v = value.as_f64() ?? fail Problem { message: "invalid BloodDB floating point number" }
+        if !v.is_finite() || (v == 0.0 && nonzero) { fail Problem { message: "BloodDB float out of range" } }
+    } else if value.as_i64().is_none() {
+        fail Problem { message: "BloodDB requires signed 64-bit integers, project or convert the field" }
+    }
+}
+
+priv fn check_value(value: std.json.DocNode, depth: u64) fails { Problem } {
+    if value.is_number() { return db_number(value)? }
+    if !value.is_object() && !value.is_array() { return }
+    if depth >= 64 { fail Problem { message: "BloodDB document exceeds 64 levels" } }
+    if value.is_array() {
+        let elems = value.elems()
+        while elems.next(value) is .Some(elem) { check_value(elem, depth + 1)? }
+    } else {
+        let fields = value.fields()
+        let names: Set<str> = Set.new()
+        while fields.next(value) is .Some(entry) {
+            if !names.insert(entry.key_str()) { fail Problem { message: "duplicate key in BloodDB document" } }
+            check_value(entry.value, depth + 1)?
+        }
+    }
+}
+
+priv fn finish_db(mut b: std.bytes.Bytes, format: Output, begin: u64) fails { Problem } {
+    if b.len() - begin > 16777216 { fail Problem { message: "BloodDB document exceeds 16 MiB" } }
+    let doc = std.json.Doc.parse_bytes(b.view_of()[begin..b.len()]) ?? fail Problem { message: "invalid BloodDB document" }
+    check_value(doc.root(), 0)?
+    if format == .BloodDbBatch { b.push_byte('}') }
+}
+
+priv fn db_position(mut b: std.bytes.Bytes, p: Plan, stamp: Stamp) {
+    b.push_str("{\"path\":")
+    std.json.push_str(mut b, p.paths[stamp.file])
+    b.push_str(",\"record\":${stamp.record},\"row\":${stamp.row}}")
+}
+
+priv fn db_correlation(p: Plan, start: Stamp, end: Stamp, chain: Vec<Stamp>, text: str) -> std.bytes.Bytes fails { Problem } {
+    let name = if p.window.is_some() { "sigma-correlation" } else { "correlate" }
+    let id = db_id(name, p.correlation_id, p.paths[end.file], end.record)
+    let b = std.bytes.Bytes.new()
+    let begin = db_header(mut b, p.output, id, "correlation")
+    b.push_str("\"source\":")
+    db_position(mut b, p, end)
+    b.push_str(",\"first_source\":")
+    db_position(mut b, p, start)
+    if p.window.is_none() { attr(mut b, "rule_id", p.correlation_id) }
+    if !chain.is_empty() {
+        b.push_str(",\"sources\":[")
+        for stamp in chain {
+            db_position(mut b, p, stamp)
+            b.push_byte(',')
+        }
+        db_position(mut b, p, end)
+        b.push_byte(']')
+    }
+    b.push_byte(',')
+    b.push_str(text[1..text.len()])
+    finish_db(mut b, p.output, begin)?
+    b
+}

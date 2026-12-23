@@ -1,0 +1,109 @@
+namespace bloodlog
+
+// Walk directories in a deterministic order, skipping symlinks inside them.
+// Explicit files may have any suffix. Rules never trigger network access.
+priv fn find_rules(mut paths: Vec<str>, path: str, depth: u64, vrl: bool) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    if depth > 64 || paths.len() > 100000 { fail Problem { message: "rule traversal limit exceeded" } }
+    let entries = std.sys.Fs.list(path)?
+    for entry in entries {
+        let full = std.path.join(path, entry.name)
+        if entry.kind == .Dir { find_rules(mut paths, full, depth + 1, vrl)? }
+        else if entry.kind == .File {
+            let include = if vrl { entry.name.ends_with(".vrl") } else { entry.name.ends_with(".yml") || entry.name.ends_with(".yaml") }
+            if include { paths.push(move full) }
+        }
+    }
+}
+
+priv fn expand_rules(path: str) -> Vec<str> needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let kind = std.sys.Fs.stat(path)?.kind
+    if kind == .File { return [path.clone()] }
+    if kind != .Dir { fail Problem { message: "expected a Sigma file or directory: $path" } }
+    let paths: Vec<str> = []
+    find_rules(mut paths, path, 0, false)?
+    paths.sort()
+    if paths.is_empty() { fail Problem { message: "no .yml or .yaml files in '$path'" } }
+    paths
+}
+
+priv fn rule_text(path: str) -> str needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer { std.sys.Fs.close(move fd) ?? () }
+    let data = std.bytes.Bytes.new()
+    while std.sys.Fs.read_some(fd, mut data)? > 0 {
+        if data.len() > 4194304 { fail Problem { message: "rule file exceeds 4 MiB" } }
+    }
+    data.to_str() ?? fail Problem { message: "expected UTF-8" }
+}
+
+priv fn load_file(mut rules: Vec<Rule>, path: str, bindings: Vec<Binding>) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    load_bound_rules(mut rules, rule_text(path)?, bindings)?
+}
+
+priv fn read_rules(mut p: Plan) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    for operand in p.rule_paths {
+        for path in expand_rules(operand)? {
+            load_file(mut p.rules, path, p.bindings) catch {
+                Problem { message } => fail Problem { message: "$path: $message" }
+                _ => ?
+            }
+        }
+    }
+    if !p.window_file.is_empty() {
+        let text = rule_text(p.window_file)?
+        compile_window(mut p, text) catch {
+            Problem { message } => fail Problem { message: "${p.window_file}: $message" }
+        }
+    }
+}
+
+priv fn check_rules(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    if args.len() < 2 { fail Problem { message: "sigma-check requires files or directories" } }
+    let p = Plan {}
+    let index: u64 = 1
+    while index < args.len() {
+        let option = args[index].clone()
+        index += 1
+        if option == "--define" { p.bindings.push(binding(argument(args, mut index)?)?) }
+        else if option == "--correlation" {
+            if !p.window_file.is_empty() { fail Problem { message: "duplicate --correlation" } }
+            p.window_file = argument(args, mut index)?
+            if p.window_file.is_empty() { fail Problem { message: "empty --correlation file" } }
+        } else { p.rule_paths.push(move option) }
+    }
+    if p.rule_paths.is_empty() { fail Problem { message: "sigma-check requires base rules" } }
+    if !p.window_file.is_empty() {
+        read_rules(mut p)?
+        std.sys.Stdio.eprintln("{\"compiled_rules\":${p.rules.len()},\"correlations\":1}")
+        return 0
+    }
+    let files: u64 = 0
+    let compiled: u64 = 0
+    let rejected: u64 = 0
+    for operand in p.rule_paths {
+        for path in expand_rules(operand)? {
+            files += 1
+            let rules: Vec<Rule> = []
+            let error = try {
+                load_file(mut rules, path, p.bindings)?
+                ""
+            } catch {
+                Problem { message } => message
+                std.sys.IoError { kind, .. } => "I/O error $kind"
+            }
+            if error.is_empty() {
+                compiled += rules.len()
+            } else {
+                rejected += 1
+                let item = std.bytes.Bytes.new()
+                item.push_str("{\"file\":")
+                std.json.push_str(mut item, path)
+                attr(mut item, "error", error)
+                item.push_str("}\n")
+                std.sys.Stdio.write_out(item.view_of())?
+            }
+        }
+    }
+    std.sys.Stdio.eprintln("{\"files\":$files,\"compiled_rules\":$compiled,\"rejected_files\":$rejected}")
+    if rejected > 0 { 2 } else { 0 }
+}

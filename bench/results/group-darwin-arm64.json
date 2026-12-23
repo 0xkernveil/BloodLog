@@ -1,0 +1,102 @@
+{
+  "platform": "Darwin",
+  "machine": "arm64",
+  "workload": "group",
+  "binary_sha256": "efa6ff1cddcc95b5a1adc2b53999eea14800f3324731a267138938c73abbeb16",
+  "rows": 1000000,
+  "input_bytes": 164516038,
+  "input_sha256": "2d1a487c43e94e6f6816e4a54e76e945d2c9d6bd0fc781fe9655dde2a8f910ba",
+  "matches": 105004,
+  "groups": {
+    "lab-003": 4201,
+    "lab-007": 4200,
+    "lab-011": 4200,
+    "lab-015": 4200,
+    "lab-019": 4200,
+    "lab-023": 4200,
+    "lab-027": 4200,
+    "lab-031": 4200,
+    "lab-035": 4200,
+    "lab-039": 4201,
+    "lab-043": 4200,
+    "lab-047": 4200,
+    "lab-051": 4200,
+    "lab-055": 4200,
+    "lab-059": 4200,
+    "lab-063": 4200,
+    "lab-067": 4201,
+    "lab-071": 4200,
+    "lab-075": 4201,
+    "lab-079": 4200,
+    "lab-083": 4200,
+    "lab-087": 4200,
+    "lab-091": 4200,
+    "lab-095": 4200,
+    "lab-099": 4200
+  },
+  "warmups_per_tool": 1,
+  "threads": 4,
+  "versions": {
+    "bloodlog": "BloodLog 0.1.0-dev",
+    "duckdb": "2.0.1",
+    "polars": "2.2.0",
+    "jq": "jq-1.7.1-apple"
+  },
+  "results": {
+    "bloodlog-1": {
+      "samples_seconds": [
+        0.192563,
+        0.188566,
+        0.190143,
+        0.188065,
+        0.188468
+      ],
+      "median_ms": 188.566,
+      "median_mib_s": 832.04
+    },
+    "bloodlog-4": {
+      "samples_seconds": [
+        0.090045,
+        0.061103,
+        0.061292,
+        0.060326,
+        0.060413
+      ],
+      "median_ms": 61.103,
+      "median_mib_s": 2567.71
+    },
+    "duckdb": {
+      "samples_seconds": [
+        0.040959,
+        0.040389,
+        0.042016,
+        0.040658,
+        0.041247
+      ],
+      "median_ms": 40.959,
+      "median_mib_s": 3830.53
+    },
+    "polars": {
+      "samples_seconds": [
+        0.067372,
+        0.068082,
+        0.067536,
+        0.067521,
+        0.067395
+      ],
+      "median_ms": 67.521,
+      "median_mib_s": 2323.64
+    },
+    "jq": {
+      "samples_seconds": [
+        2.106486,
+        1.993277,
+        1.996985,
+        1.998899,
+        2.018448
+      ],
+      "median_ms": 1998.899,
+      "median_mib_s": 78.49
+    }
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "calls": {
+    "221": 3,
+    "281": 1
+  },
+  "decoded_argv_verified": true,
+  "end_reasons": {
+    "eof": 4
+  },
+  "failed": 1,
+  "input_bytes": 3721,
+  "kernel": "6.8.0-117-generic",
+  "logical_events": 4,
+  "machine": "aarch64",
+  "record_types": {
+    "CWD": 4,
+    "EXECVE": 3,
+    "PATH": 7,
+    "PROCTITLE": 4,
+    "SYSCALL": 4
+  },
+  "system": "Linux",
+  "trace_sha256": "587ecf1fa43ce88770c6d47920da9ff1c518e652114f5c6f6892d9978d8079fe",
+  "tree_links": 2,
+  "tree_nodes": 3
+}

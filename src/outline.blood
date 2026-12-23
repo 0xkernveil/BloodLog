@@ -1,0 +1,68 @@
+namespace bloodlog
+
+// Unlike the stream of machine-readable edges, the terminal outline must
+// keep siblings together even when hosts and process starts interleave.
+priv struct OutlineEntry {
+    priv label: str
+    priv children: Vec<u64> = []
+}
+
+priv struct Outline {
+    priv roots: Vec<u64> = []
+    priv nodes: Vec<OutlineEntry> = []
+    priv bytes: u64 = 0
+}
+
+priv fn add_branch(mut outline: Outline, proc: Process, row: u64, parent: u64, parent_index: u64, status: str) -> u64 fails { Problem } {
+    let b = std.bytes.Bytes.new()
+    if status == "orphan" { b.push_str("? ") }
+    b.push_str("#$row ")
+    std.json.push_str(mut b, proc.host)
+    b.push_str(" [${proc.pid}] ")
+    std.json.push_str(mut b, proc.image)
+    if parent > 0 { b.push_str(" (parent #$parent)") }
+    if status == "orphan" && !proc.ppid.is_empty() { b.push_str(" (missing PID ${proc.ppid})") }
+    let index = outline.nodes.len()
+    if index >= 1000000 || outline.bytes + b.len() > 67108864 {
+        fail Problem { message: "terminal tree exceeds 1M nodes or 64 MiB labels (use --limit or stream NDJSON)" }
+    }
+    if parent_index < index { outline.nodes[parent_index].children.push(index) }
+    else { outline.roots.push(index) }
+    outline.bytes += b.len()
+    outline.nodes.push(OutlineEntry { label: b.to_str() ?? "" })
+    index
+}
+
+@derive(Copy)
+priv struct Branch {
+    priv index: u64
+    priv depth: u64
+    priv last: bool
+}
+
+// Depth-first traversal without recursion, including long chains of PIDs.
+priv fn draw_tree(mut w: Writer, tree: Outline) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let pending: Vec<Branch> = []
+    let more: [bool; 65] = [false; 65]
+    let b = std.bytes.Bytes.new()
+    for root in tree.roots {
+        pending.push(Branch { index: root, depth: 0, last: true })
+        loop {
+            let branch = pending.pop() ?? break
+            let entry = tree.nodes[branch.index]
+            b.clear()
+            let depth = std.num.min(branch.depth, 64)
+            for d in 1..depth { b.push_str(if more[d] { "│  " } else { "   " }) }
+            if branch.depth > 64 { b.push_str("…  ") }
+            if depth > 0 { b.push_str(if branch.last { "└─ " } else { "├─ " }) }
+            more[depth] = !branch.last
+            b.push_str(entry.label)
+            emit(mut w, b.view_of())?
+            let i = entry.children.len()
+            while i > 0 {
+                i -= 1
+                pending.push(Branch { index: entry.children[i], depth: branch.depth + 1, last: i + 1 == entry.children.len() })
+            }
+        }
+    }
+}

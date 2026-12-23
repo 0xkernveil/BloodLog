@@ -1,0 +1,50 @@
+{
+  "repository": "https://github.com/SigmaHQ/sigma",
+  "revision": "7e5653f48a85fd2e12f79f2ead7451776e49dce0",
+  "folder": "rules",
+  "static": {
+    "files": 3163,
+    "compiled_rules": 3163,
+    "rejected_files": 0
+  },
+  "static_bindings": {},
+  "strict_source": true,
+  "evtx": {
+    "cases": 447,
+    "unique_rules": 447,
+    "expected_exact_count": 423,
+    "expected_at_least_one": 24,
+    "passed": 447,
+    "failed": 0,
+    "records": 477,
+    "hits": 468,
+    "source_verified_hits": 468
+  },
+  "failures": [],
+  "whole_pack": {
+    "files": 447,
+    "rows": 477,
+    "expected_rule_hits": 468,
+    "other_rule_hits": 383,
+    "different_counts": [],
+    "different_records": [],
+    "parent_user_controls": {
+      "rule_id": "d2b7a134-9c3e-4f8a-b56d-e0c1f8a29b47",
+      "inputs": 12,
+      "event_ids": [
+        1,
+        4688
+      ],
+      "matched_per_type": [
+        "absent",
+        "different"
+      ],
+      "excluded_per_type": [
+        "same",
+        "null",
+        "empty",
+        "dash"
+      ]
+    }
+  }
+}

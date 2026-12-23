@@ -1,0 +1,8 @@
+title: Failed login followed by login and export
+id: 7806de1a-cfb8-4690-ac7e-3c103fb9207b
+level: medium
+correlation:
+    type: temporal_ordered
+    rules: [failed_login, successful_login, exported_data]
+    group-by: [host, user]
+    timespan: 5m

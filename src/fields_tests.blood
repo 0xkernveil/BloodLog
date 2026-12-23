@@ -1,0 +1,14 @@
+namespace bloodlog
+
+test "field paths prefer exact keys and preserve wire types" {
+    let doc = std.json.Doc.parse(r#"{"a.b":"literal","a":{"b":1,"c":[{"x":true}]},"n":18446744073709551615}"#)?
+    let out = std.bytes.Bytes.new()
+    project(mut out, doc.root(), field_list("a.b, a.c.0.x, n, missing")?)
+    assert out.to_str()? == r#"{"a.b":"literal","a.c.0.x":true,"n":18446744073709551615,"missing":null}"#
+}
+
+test "text lookup decodes JSON escapes" {
+    let doc = std.json.Doc.parse(r#"{"s":"\u0410\n"}"#)?
+    let .Some(s) = text_field(doc.root(), field("s")?) else { assert false; return }
+    assert s == "А\n"
+}

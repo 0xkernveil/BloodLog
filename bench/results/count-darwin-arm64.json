@@ -1,0 +1,88 @@
+{
+  "platform": "Darwin",
+  "machine": "arm64",
+  "workload": "count",
+  "binary_sha256": "efa6ff1cddcc95b5a1adc2b53999eea14800f3324731a267138938c73abbeb16",
+  "rows": 1000000,
+  "input_bytes": 164516038,
+  "input_sha256": "2d1a487c43e94e6f6816e4a54e76e945d2c9d6bd0fc781fe9655dde2a8f910ba",
+  "matches": 125000,
+  "groups": null,
+  "warmups_per_tool": 1,
+  "threads": 4,
+  "versions": {
+    "bloodlog": "BloodLog 0.1.0-dev",
+    "duckdb": "2.0.1",
+    "polars": "2.2.0",
+    "jq": "jq-1.7.1-apple",
+    "rg": "ripgrep 16.0.0 (rev 669cb4c755)"
+  },
+  "results": {
+    "bloodlog-1": {
+      "samples_seconds": [
+        0.145379,
+        0.145747,
+        0.145786,
+        0.146412,
+        0.147808
+      ],
+      "median_ms": 145.786,
+      "median_mib_s": 1076.2
+    },
+    "bloodlog-4": {
+      "samples_seconds": [
+        0.052118,
+        0.05214,
+        0.051971,
+        0.052919,
+        0.049811
+      ],
+      "median_ms": 52.118,
+      "median_mib_s": 3010.37
+    },
+    "duckdb": {
+      "samples_seconds": [
+        0.062604,
+        0.061438,
+        0.061399,
+        0.064002,
+        0.063587
+      ],
+      "median_ms": 62.604,
+      "median_mib_s": 2506.15
+    },
+    "polars": {
+      "samples_seconds": [
+        0.065236,
+        0.065963,
+        0.065844,
+        0.066575,
+        0.066272
+      ],
+      "median_ms": 65.963,
+      "median_mib_s": 2378.53
+    },
+    "jq": {
+      "samples_seconds": [
+        1.72571,
+        1.729336,
+        1.721885,
+        1.739993,
+        1.735005
+      ],
+      "median_ms": 1729.336,
+      "median_mib_s": 90.73
+    },
+    "rg-literal": {
+      "samples_seconds": [
+        0.022506,
+        0.022962,
+        0.021571,
+        0.022359,
+        0.023014
+      ],
+      "median_ms": 22.506,
+      "median_mib_s": 6971.24
+    }
+  }
+}

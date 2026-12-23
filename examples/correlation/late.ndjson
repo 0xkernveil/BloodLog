@@ -1,0 +1,7 @@
+{"ts":100,"host":"a","user":"ann","event":"failure","logsource":{"product":"demo","service":"auth"}}
+{"ts":103,"host":"a","user":"ann","event":"success","logsource":{"product":"demo","service":"auth"}}
+{"ts":102,"host":"b","user":"ann","event":"failure","logsource":{"product":"demo","service":"auth"}}
+{"ts":101,"host":"c","user":"ann","event":"failure","logsource":{"product":"demo","service":"auth"}}
+{"ts":104,"host":"a","user":"ann","event":"export","logsource":{"product":"demo","service":"auth"}}
+{"ts":103,"host":"b","user":"ann","event":"failure","logsource":{"product":"demo","service":"auth"}}
+{"ts":94,"host":"b","user":"ann","event":"failure","logsource":{"product":"demo","service":"auth"}}

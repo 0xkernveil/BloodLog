@@ -1,0 +1,22 @@
+namespace bloodlog
+
+test "options and aliases" {
+    let p = options(["scan", "-w", "EventID=1", "-j", "2", "demo.jsonl"])?
+    assert p.threads == 2 && p.filter.predicates.len() == 1
+    assert source(p.input, "audit.log")? == .Audit
+    assert source("auto", "auth.CSV")? == .Csv
+    assert (try options(["--threads", "0"])).is_err()
+    assert (try options(["--group-by", "a,a"])).is_err()
+    assert (try options(["--select", "a", "--count"])).is_err()
+    assert (try options(["--select", "a", "-s", "b"])).is_err()
+    assert (try options(["--group-by", "k", "--limit", "3", "--top", "4"])).is_err()
+    assert (try options(["--where", "a=b", "-w", "a=c"])).is_err()
+    assert options(["sigma", "-r", "x", "--rule", "y"])?.rule_paths.len() == 2
+}
+
+test "HTML escapes active content" {
+    let w = start(options(["--format", "html"])?)
+    w.buffer.clear()
+    html_escape(mut w.buffer, "<script>alert(1)</script>&")
+    assert w.buffer.to_str()? == "&lt;script&gt;alert(1)&lt;/script&gt;&amp;"
+}

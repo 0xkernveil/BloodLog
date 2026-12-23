@@ -1,0 +1,263 @@
+namespace bloodlog
+
+// Group within a single file by node + complete timestamp:serial. Completion
+// markers can arrive out of order. Always drain in first-physical-line order.
+priv struct AuditGroup {
+    priv first: u64
+    priv ts: i64
+    priv closed: bool = false
+    priv records: Vec<str> = []
+    priv quoted: Set<str> = Set.new()
+    priv lines: Vec<u64> = []
+    priv primary: u64 = 0
+    priv has_syscall: bool = false
+    priv bytes: u64 = 0
+}
+
+priv struct AuditStream {
+    priv active: Map<str, AuditGroup> = Map.new()
+    priv order: Vec<str> = []
+    priv head: u64 = 0
+    priv latest: i64 = std.i64.MIN
+    priv bytes: u64 = 0
+    priv encoded: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv normalized: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+priv struct AuditFields {
+    priv args: Map<str, str> = Map.new()
+    priv title: str = ""
+    priv dir: str = ""
+    priv paths: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv raw: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+priv fn audit_fields(mut f: AuditFields, row: std.json.DocNode, encoded: str) {
+    if !f.raw.is_empty() { f.raw.push_byte('\n') }
+    f.raw.push_str(pick(row, ["raw"]))
+    let kind = pick(row, ["type"])
+    if kind == "CWD" { f.dir = pick(row, ["cwd"]) }
+    if kind == "PROCTITLE" { f.title = pick(row, ["proctitle"]) }
+    if kind == "PATH" {
+        if !f.paths.is_empty() { f.paths.push_byte(',') }
+        f.paths.push_str(encoded)
+    }
+    if kind == "EXECVE" {
+        let it = row.fields()
+        while it.next(row) is .Some(item) {
+            let key = std.text.from_utf8_slice(item.key()) ?? continue
+            if key.starts_with("a") && !f.args.contains(key) {
+                f.args.insert_str_view(key, item.value.as_str() ?? continue)
+            }
+        }
+    }
+}
+
+// Linux counts the emitted characters in aN_len. Unquoted fragments
+// contain two hex digits per byte. Quoted fragments may themselves look
+// like hex and are literal. Decode only after joining all numbered pieces.
+priv fn audit_argument(args: Map<str, str>, quoted: Set<str>, index: u64) -> Option<str> {
+    let name = "a$index"
+    if args.get_view(name) is .Some(v) { return .Some(v.to_owned()) }
+    let size = std.num.parse_u64(args.get("${name}_len") ?? return .None) ?? return .None
+    if size > MAX_RECORD { return .None }
+    let joined = std.bytes.Bytes.new()
+    let literal = quoted.contains("$name[0]")
+    for j in 0..args.len() {
+        let part = "$name[$j]"
+        if quoted.contains(part) != literal { return .None }
+        let value = args.get(part) ?? return .None
+        joined.push_str(value)
+        if joined.len() > size { return .None }
+        if joined.len() == size {
+            if args.contains("$name[${j + 1}]") { return .None }
+            let text = joined.to_str() ?? return .None
+            return if literal { .Some(move text) } else { audit_hex(text) }
+        }
+    }
+    .None
+}
+
+priv fn write_argv(mut b: std.bytes.Bytes, f: AuditFields, quoted: Set<str>) fails { Problem } {
+    if f.args.lookup("argc") is .Some(argc) {
+        let count = std.num.parse_u64(argc) ?? fail Problem { message: "invalid audit EXECVE argc" }
+        if count > 32768 { fail Problem { message: "audit argument limit exceeded (32768)" } }
+        b.push_str(",\"argv\":[")
+        for i in 0..count {
+            if i > 0 { b.push_byte(',') }
+            if audit_argument(f.args, quoted, i) is .Some(v) { std.json.push_str(mut b, v) }
+            else { b.push_str("null") }
+        }
+        b.push_byte(']')
+    } else if !f.title.is_empty() {
+        b.push_str(",\"argv\":[")
+        let start: u64 = 0
+        let n: u64 = 0
+        while start < f.title.len() {
+            let end = std.bytes.find_byte(f.title, start, f.title.len(), 0)
+            if n > 0 { b.push_byte(',') }
+            if n >= 32768 { fail Problem { message: "audit argument limit exceeded (32768)" } }
+            std.json.push_str(mut b, f.title[start..end])
+            start = end + 1
+            n += 1
+        }
+        b.push_byte(']')
+    }
+}
+
+priv fn materialize_audit(mut b: std.bytes.Bytes, g: AuditGroup, reason: str) fails { Problem } {
+    let start = b.len()
+    b.push_str("{\"audit_start\":${g.first}")
+    if g.records.is_empty() {
+        b.push_str(",\"audit_invalid\":true}\n")
+        return
+    }
+    let f = AuditFields {}
+    let doc = std.json.Doc.new()
+    attr(mut b, "audit_end", reason)
+    b.push_str(",\"audit_lines\":[")
+    for i in 0..g.lines.len() {
+        if i > 0 { b.push_byte(',') }
+        b.push_u64(g.lines[i])
+    }
+    b.push_str("],\"audit_records\":[")
+    for i in 0..g.records.len() {
+        if i > 0 { b.push_byte(',') }
+        b.push_str(g.records[i])
+        doc.parse_bytes_into(g.records[i]) ?? fail Problem { message: "invalid normalized audit record" }
+        audit_fields(mut f, doc.root(), g.records[i])
+    }
+    b.push_byte(']')
+    doc.parse_bytes_into(g.records[g.primary]) ?? fail Problem { message: "invalid audit primary record" }
+    let row = doc.root()
+    let it = row.fields()
+    while it.next(row) is .Some(item) {
+        let key = std.text.from_utf8_slice(item.key()) ?? continue
+        match key {
+            "raw" | "audit_lines" | "audit_start" | "audit_records" | "audit_invalid" | "audit_end" | "argv" | "paths" => continue
+            "cwd" => if !f.dir.is_empty() { continue }
+            "proctitle" => if !f.title.is_empty() { continue }
+            _ => {}
+        }
+        b.push_byte(',')
+        std.json.push_str(mut b, key)
+        b.push_byte(':')
+        b.push_bytes(item.value.raw_bytes())
+    }
+    if !f.dir.is_empty() { attr(mut b, "cwd", f.dir) }
+    if !f.title.is_empty() { attr(mut b, "proctitle", f.title) }
+    if !f.paths.is_empty() {
+        b.push_str(",\"paths\":[")
+        b.push_bytes(f.paths.view_of())
+        b.push_byte(']')
+    }
+    write_argv(mut b, f, g.quoted)?
+    attr(mut b, "raw", f.raw.to_str() ?? "")
+    b.push_str("}\n")
+    if b.len() - start > MAX_RECORD + 1 { fail Problem { message: "assembled audit event exceeds 8 MiB" } }
+}
+
+priv fn flush_audit(mut a: AuditStream, mut state: Reducer, p: Plan, name: str)
+    needs { VrlHost, std.sys.Stdio, std.tasks.Tasks } fails { Problem, std.sys.IoError } {
+    let offset: u64 = 0
+    batch_as(mut state, p, a.encoded.view_of(), name, mut offset, .AuditEvent)?
+    a.encoded.clear()
+}
+
+priv fn drain_audit(mut a: AuditStream, mut state: Reducer, p: Plan, name: str, eof: bool)
+    needs { VrlHost, std.sys.Stdio, std.tasks.Tasks } fails { Problem, std.sys.IoError } {
+    let boundary = lower_time(a.latest, p.audit_timeout)
+    while a.head < a.order.len() {
+        let reason = ""
+        if a.active.get_view(a.order[a.head]) is .Some(g) {
+            if g.closed { reason = "eoe" }
+            else if g.ts <= boundary { reason = "timeout" }
+            else if eof { reason = "eof" }
+            else { break }
+        }
+        let key = std.mem.replace(mut a.order[a.head], "")
+        a.head += 1
+        let g = a.active.remove(key) ?? fail Problem { message: "missing pending audit event" }
+        a.bytes -= g.bytes + 2 * key.len()
+        if !g.closed { state.audit_open_end += 1 }
+        materialize_audit(mut a.encoded, g, reason) catch {
+            Problem { message } => fail Problem { message: "$name:${g.first}: $message" }
+        }
+        if a.encoded.len() >= BATCH { flush_audit(mut a, mut state, p, name)? }
+    }
+    if a.head >= 256 && a.head * 2 >= a.order.len() {
+        a.order = a.order.slice(a.head, a.order.len())
+        a.head = 0
+    }
+}
+
+priv fn audit_feed(mut a: AuditStream, mut state: Reducer, p: Plan, bytes: [u8], name: str, mut line: u64)
+    needs { VrlHost, std.sys.Stdio, std.tasks.Tasks } fails { Problem, std.sys.IoError } {
+    let at: u64 = 0
+    let doc = std.json.Doc.new()
+    while at < bytes.len() {
+        let end = std.bytes.find_byte(bytes, at, bytes.len(), '\n')
+        line += 1
+        let hi = if end > at && bytes[end - 1] == '\r' { end - 1 } else { end }
+        let raw = bytes[at..hi]
+        at = end + 1
+        if raw.len() > MAX_RECORD { fail Problem { message: "$name:$line: record exceeds 8 MiB" } }
+        let i: u64 = 0
+        while i < raw.len() && blank(raw[i]) { i += 1 }
+        if i == raw.len() { continue }
+        state.audit_lines += 1
+        a.normalized.clear()
+        let quoted: Vec<str> = []
+        let valid = if (try std.text.from_utf8_slice(raw)) is .Ok(text) {
+            audit_record(text, mut a.normalized, mut quoted) && (try doc.parse_bytes_into(a.normalized.view_of())).is_ok()
+        } else { false }
+        let key = "!$line"
+        let ts = a.latest
+        let kind = ""
+        if valid {
+            let row = doc.root()
+            let host = pick(row, ["host"])
+            let id = pick(row, ["audit_id"])
+            key = "${host.len()}:$host$id"
+            ts = timestamp(pick(row, ["timestamp"])) ?? fail Problem { message: "$name:$line: invalid audit timestamp" }
+            kind = pick(row, ["type"])
+            if ts > a.latest {
+                a.latest = ts
+                drain_audit(mut a, mut state, p, name, false)?
+            }
+        } else if !p.skip { fail Problem { message: "$name:$line: invalid auditd record" } }
+        if !a.active.contains(key) {
+            if a.active.len() >= p.audit_max_pending || a.bytes + 2 * key.len() > KEY_BUDGET {
+                fail Problem { message: "$name:$line: audit buffer limit exceeded (--audit-max-pending or 64 MiB)" }
+            }
+            a.bytes += 2 * key.len()
+            a.order.push(key.clone())
+            a.active.insert(key.clone(), AuditGroup { first: line, ts, closed: !valid })
+        }
+        if valid {
+            let n = a.normalized.len() + 64
+            for label in quoted { n += label.len() + 64 }
+            if a.bytes + n > KEY_BUDGET { fail Problem { message: "$name:$line: audit buffer exceeds 64 MiB" } }
+            let error = ""
+            let record = a.normalized.to_str() ?? ""
+            let _ = a.active.modify(key) { mut g =>
+                if g.closed { error = "record after audit EOE" }
+                else if g.records.len() >= 4096 || g.bytes + n > MAX_RECORD { error = "audit event exceeds 4096 records or 8 MiB" }
+                else {
+                    if !g.has_syscall && kind == "SYSCALL" {
+                        g.primary = g.records.len()
+                        g.has_syscall = true
+                    }
+                    g.records.push(record.clone())
+                    for label in quoted { let _ = g.quoted.insert(label.clone()) }
+                    g.lines.push(line)
+                    g.bytes += n
+                    g.closed = kind == "EOE"
+                }
+            }
+            if !error.is_empty() { fail Problem { message: "$name:$line: $error" } }
+            a.bytes += n
+        }
+        if !valid || kind == "EOE" { drain_audit(mut a, mut state, p, name, false)? }
+    }
+}

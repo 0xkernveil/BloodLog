@@ -1,0 +1,11 @@
+title: Login failures on multiple hosts
+id: 98e4d935-34f0-40d1-82a6-f58fd26972ac
+level: medium
+correlation:
+    type: value_count
+    rules: [failed_login]
+    group-by: [user]
+    timespan: 60s
+    condition:
+        field: host
+        gte: 3

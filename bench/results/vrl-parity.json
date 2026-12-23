@@ -1,0 +1,186 @@
+{
+  "reference": "vector 0.64.0 (aarch64-apple-darwin 04f8806 2026-12-14 17:49:47.708672185)",
+  "reference_sha256": "0853ccc04e835043db70e5022c85df8068c638d716b5050708b8c00ac10a0413",
+  "bloodlog_sha256": "c1498afb3217c1a6f0e83903ced7f155c87ed287aad9390fe4c2d3d46b41ac0d",
+  "plugin_sha256": "c214b1d0f5befaacfb1855af104e8a4154ba8552e3cb5bd99964246f44b0e349",
+  "threads": [
+    1,
+    4
+  ],
+  "cases": [
+    {
+      "case": "logfmt",
+      "input": 6,
+      "output": 6,
+      "native": 0,
+      "aborted": 0,
+      "filtered": 0,
+      "errors": 0,
+      "canonical_output_sha256": "ed2108766f86395a2a90c30c7735007a279de2615742da5d97ae07cedd40b64d"
+    },
+    {
+      "case": "remap-filter",
+      "input": 6,
+      "output": 3,
+      "native": 0,
+      "aborted": 0,
+      "filtered": 3,
+      "errors": 0,
+      "canonical_output_sha256": "b72ed64e92907d650924600ac916ab635373630bb1e317e87a8ecade208e9fd9"
+    },
+    {
+      "case": "windows-envelope",
+      "input": 4,
+      "output": 4,
+      "native": 0,
+      "aborted": 0,
+      "filtered": 0,
+      "errors": 0,
+      "canonical_output_sha256": "d17c6407cd23eba6c8cbdc72080b4b310f6aa85fc12144c996aec366b4fc8610"
+    },
+    {
+      "case": "regex",
+      "input": 12,
+      "output": 12,
+      "native": 0,
+      "aborted": 0,
+      "filtered": 0,
+      "errors": 0,
+      "canonical_output_sha256": "08644f2098fefd74011c57e30c48587f4508a2ac5e99a1a794f452a6b6058c16"
+    },
+    {
+      "case": "syslog",
+      "input": 2,
+      "output": 2,
+      "native": 0,
+      "aborted": 0,
+      "filtered": 0,
+      "errors": 0,
+      "canonical_output_sha256": "c98ffb11c3a389fc234d13d945653cd5ae112a8d46fc1909d09e63ffbd312b15"
+    },
+    {
+      "case": "ip-and-arrays",
+      "input": 4,
+      "output": 4,
+      "native": 0,
+      "aborted": 0,
+      "filtered": 0,
+      "errors": 0,
+      "canonical_output_sha256": "d075a808864d78524f82924e40fbabfc3c1d745f18d221d5f1c23056ffa9dda1"
+    },
+    {
+      "case": "fallible-and-null",
+      "input": 11,
+      "output": 11,
+      "native": 0,
+      "aborted": 0,
+      "filtered": 0,
+      "errors": 0,
+      "canonical_output_sha256": "1ac521460ebc8fa31e5cc53064f298ada56ba1d3f27aca0588757bab8ce3a3b3"
+    },
+    {
+      "case": "time-zone",
+      "input": 5,
+      "output": 5,
+      "native": 0,
+      "aborted": 0,
+      "filtered": 0,
+      "errors": 0,
+      "canonical_output_sha256": "a21af2bdec28da4da4cbcb17b6c71dbf2d45e0a0bff19e03b3d08ef354774f14"
+    },
+    {
+      "case": "integer-and-escaping",
+      "input": 15,
+      "output": 15,
+      "native": 0,
+      "aborted": 0,
+      "filtered": 0,
+      "errors": 0,
+      "canonical_output_sha256": "6549eddc69eb9e719c736278a0cab42764fca86958c8afccf549a7d5319e0bdf"
+    },
+    {
+      "case": "grok",
+      "input": 2,
+      "output": 2,
+      "native": 0,
+      "aborted": 0,
+      "filtered": 0,
+      "errors": 0,
+      "canonical_output_sha256": "905c24398dc38709ae7d33eca9fff9850389b94ce9d89d8d7c93333e90ee8ef0"
+    },
+    {
+      "case": "read-only",
+      "input": 5000,
+      "output": 1333,
+      "native": 5000,
+      "aborted": 0,
+      "filtered": 3667,
+      "errors": 0,
+      "canonical_output_sha256": "4617986e9c3d6b626c23bdc7107be009a4f6a6301a92bd41bc9526384c001b2c"
+    },
+    {
+      "case": "typed-null",
+      "input": 13,
+      "output": 5,
+      "native": 12,
+      "aborted": 0,
+      "filtered": 8,
+      "errors": 0,
+      "canonical_output_sha256": "915909d74579349739e548fe8be3d00a6b19957cf7d9ffbf623841ebd3cfe6b9"
+    },
+    {
+      "case": "typed-dotted",
+      "input": 13,
+      "output": 10,
+      "native": 12,
+      "aborted": 0,
+      "filtered": 3,
+      "errors": 0,
+      "canonical_output_sha256": "49f591d15ba628ab3311ffd890e4eab492b4122323690b90c4c35ec98422939f"
+    },
+    {
+      "case": "ordered-chain",
+      "input": 25000,
+      "output": 11456,
+      "native": 0,
+      "aborted": 2273,
+      "filtered": 8024,
+      "errors": 3247,
+      "canonical_output_sha256": "21a8805ae9e7132ddf3dc86eff3dfa8a2d4c5b9aef3ca078a560e99a10814fe8"
+    }
+  ],
+  "inputs_per_run": 30093,
+  "outputs_per_run": 12868,
+  "rule_packs": [
+    {
+      "case": "native-pack",
+      "vrl_input": 12000,
+      "matched": 10000,
+      "detections": 16000,
+      "invalid": 0,
+      "vrl_rules": 2,
+      "vrl_native": 12000,
+      "ordered_hits_sha256": "c5c1fcf2c85bb5402d6ad9b4a9155b6b4d045520522f2004fd4442139ab16d4a"
+    },
+    {
+      "case": "mixed-pack",
+      "vrl_input": 12000,
+      "matched": 10364,
+      "detections": 18181,
+      "invalid": 0,
+      "vrl_rules": 3,
+      "vrl_native": 0,
+      "ordered_hits_sha256": "469988af6d91c4cc4518d953b6d28a55ffe9e1e064ef9a8bca7cf34831f4d6f4"
+    },
+    {
+      "case": "normalized-pack",
+      "vrl_input": 5000,
+      "matched": 4285,
+      "detections": 7143,
+      "invalid": 0,
+      "vrl_rules": 3,
+      "vrl_native": 0,
+      "ordered_hits_sha256": "9a8052d9000ea34ec0d93ebb24288b5377f3200437492fecb8b4d191cfa95d26"
+    }
+  ]
+}

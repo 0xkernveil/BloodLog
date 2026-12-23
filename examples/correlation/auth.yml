@@ -1,0 +1,21 @@
+title: Demo failed login
+name: failed_login
+id: b92d19c3-0228-46ae-a50f-71d77e23cbcd
+logsource:
+    product: demo
+    service: auth
+detection:
+    selection:
+        event: failure
+    condition: selection
+---
+title: Demo successful login
+name: successful_login
+id: f26fef46-5703-4f2d-8c31-fb6712bf097c
+logsource:
+    product: demo
+    service: auth
+detection:
+    selection:
+        event: success
+    condition: selection

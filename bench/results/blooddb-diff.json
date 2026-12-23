@@ -1,0 +1,38 @@
+{
+  "blooddb": "blooddb 0.4.1-experimental",
+  "bloodlog": "BloodLog 0.2.0-dev",
+  "events": 6,
+  "before": 6,
+  "after": 6,
+  "replay_diff": 0,
+  "changes_by_record": {
+    "added": [
+      3
+    ],
+    "removed": [
+      3
+    ],
+    "modified": [
+      1,
+      2,
+      4
+    ]
+  },
+  "other_documents": {
+    "event_count": 4,
+    "sequence": 1,
+    "vrl": 8
+  },
+  "import_batch_diff": 0,
+  "verified": true,
+  "diff_helper_checked": true,
+  "rotation_rejected": true,
+  "format": 2,
+  "sigma": {
+    "revision": "7e5653f48a85fd2e12f79f2ead7451776e49dce0",
+    "files": 447,
+    "rows": 477,
+    "unique_documents": 851,
+    "import_batch_diff": 0
+  }
+}

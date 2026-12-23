@@ -1,0 +1,27 @@
+{
+  "files": 447,
+  "rows": 477,
+  "jobs": [
+    1,
+    4
+  ],
+  "all_fields_equal": true,
+  "source_positions_equal": true,
+  "canonical_rows_sha256": "3ce208405514bd0e692f903677607591b1dee9f9a8bfc8311f19103c0018d40e",
+  "sigma_revision": "7e5653f48a85fd2e12f79f2ead7451776e49dce0",
+  "python_evtx": "0.18.0",
+  "rust_evtx": "0.17.0",
+  "security": {
+    "files": 1,
+    "rows": 62031,
+    "jobs": [
+      1,
+      4
+    ],
+    "all_fields_equal": true,
+    "source_positions_equal": true,
+    "canonical_rows_sha256": "5f74a949ea46a78f8bd19ec9790b6fb8366e320cc24a6e934e4973b10b3c5013",
+    "native_input_sha256": "b3f8498d8a99740f7381518fd332cbb67c0bfed0a5b4320d407e485b3ee682fb",
+    "reference_input_sha256": "29e48fcf7c1d65f469318e88bcd0c5f8b69b6815a716ca689c4c2cc12aa25024"
+  }
+}

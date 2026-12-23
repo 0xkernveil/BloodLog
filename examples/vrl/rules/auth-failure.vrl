@@ -1,0 +1,2 @@
+# Any failed authentication from the demonstration service.
+.logsource.service == "auth" && .event == "failure"

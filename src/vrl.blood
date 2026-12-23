@@ -1,0 +1,254 @@
+namespace bloodlog
+
+// This is the entire VRL foreign surface. Only the repo-local plugin may be
+// loaded. Never resolve a name from a log, VRL program or working directory.
+priv shareable extern service VrlHost {
+    fn open(path: std.ffi.CStr, timezone: [u8], mut plan: u64) -> i32 = "bl_vrl_open";
+    fn close(plan: u64) = "bl_vrl_close";
+    fn scratch(plan: u64) -> u64 = "bl_vrl_scratch";
+    fn release(plan: u64, work: u64) = "bl_vrl_release";
+    fn compile(plan: u64, work: u64, path: [u8], program: [u8], mode: u8) -> i32 = "bl_vrl_compile";
+    fn apply(plan: u64, work: u64, data: [u8]) -> i32 = "bl_vrl_apply";
+    fn detect(plan: u64, work: u64, data: [u8]) -> i32 = "bl_vrl_detect";
+    fn read(plan: u64, work: u64, mut output: [u8]) -> u64 = "bl_vrl_read";
+}
+
+// run/check_vrl own the plan for the duration of a command, including all
+// task joins. A zero handle selects the native path without loading VRL.
+@derive(Copy)
+priv struct Vrl {
+    priv plan: u64 = 0
+}
+
+priv struct VrlSource {
+    priv name: str = ""
+    // Keep diagnostics and ordinary output tied to the source file. Storage
+    // identity must survive moving a pack into a different checkout.
+    priv storage_id: str = ""
+    priv expression: str = ""
+}
+
+priv struct RemapOptions {
+    priv stages: Vec<VrlSource> = []
+    priv predicate: VrlSource = VrlSource {}
+    priv rules: Vec<VrlSource> = []
+    priv timezone: str = "UTC"
+    priv runtime: bool = false
+}
+
+priv fn has_vrl(cfg: RemapOptions) -> bool {
+    has_remaps(cfg) || !cfg.rules.is_empty()
+}
+
+priv fn has_remaps(cfg: RemapOptions) -> bool {
+    !cfg.stages.is_empty() || !cfg.predicate.name.is_empty()
+}
+
+priv fn remap_option(mut cfg: RemapOptions, name: str, move value: str) fails { Problem } {
+    if value.is_empty() { fail Problem { message: "empty value for $name" } }
+    if name == "--vrl-timezone" {
+        cfg.timezone = move value
+        return
+    }
+    let predicate = name == "--vrl-filter" || name == "--vrl-filter-expr"
+    let src = if name.ends_with("-expr") {
+        let label = if predicate { "<vrl-filter>" } else { "<vrl-${cfg.stages.len() + 1}>" }
+        VrlSource { name: move label, expression: move value }
+    } else { VrlSource { name: move value } }
+    if predicate {
+        if !cfg.predicate.name.is_empty() { fail Problem { message: "specify a single VRL filter" } }
+        cfg.predicate = move src
+    } else { cfg.stages.push(move src) }
+}
+
+priv fn open_vrl(cfg: RemapOptions) -> Vrl needs { VrlHost, std.sys.Env } fails { Problem } {
+    if !has_vrl(cfg) { return Vrl {} }
+    let root = std.sys.Env.var("BLOODLOG_ROOT") ?? ""
+    if !root.starts_with("/") { fail Problem { message: "use the ./bloodlog launcher for VRL" } }
+    open_vrl_at(cfg, root)?
+}
+
+priv fn open_vrl_at(cfg: RemapOptions, root: str) -> Vrl needs { VrlHost } fails { Problem } {
+    if !root.starts_with("/") { fail Problem { message: "VRL requires an absolute module root" } }
+    let plan: u64 = 0
+    let status = provide { std.mem.Arena } {
+        let path = std.ffi.CStr.from_str(std.path.join(root, "build/libbloodlog_vrl")) ?? fail Problem { message: "invalid plugin path" }
+        VrlHost.open(path, cfg.timezone, mut plan)
+    }
+    if status == 3 { fail Problem { message: "invalid VRL timezone '${cfg.timezone}'" } }
+    if status == 2 { fail Problem { message: "incompatible VRL plugin, rebuild with make vrl" } }
+    if status != 0 || plan == 0 { fail Problem { message: "cannot load the local VRL plugin, run make vrl" } }
+    Vrl { plan }
+}
+
+priv fn close_vrl(api: Vrl) needs { VrlHost } {
+    if api.plan != 0 { VrlHost.close(api.plan) }
+}
+
+priv fn vrl_scratch(api: Vrl) -> u64 needs { VrlHost } {
+    if api.plan == 0 { return 0 }
+    VrlHost.scratch(api.plan)
+}
+
+priv fn vrl_release(api: Vrl, work: u64) needs { VrlHost } {
+    if work != 0 { VrlHost.release(api.plan, work) }
+}
+
+priv fn vrl_read(api: Vrl, work: u64, mut buf: std.bytes.Bytes) -> u64 needs { VrlHost } {
+    let dest = buf.slice_mut(0, buf.len())
+    VrlHost.read(api.plan, work, mut dest)
+}
+
+// The scratch result survives a short read. Retain the high-water mark to
+// avoid allocations and re-evaluation for variable-sized rows.
+priv fn vrl_result(api: Vrl, work: u64, mut buf: std.bytes.Bytes) -> u64 needs { VrlHost } fails { Problem } {
+    let n = vrl_read(api, work, mut buf)
+    if n == 0 || n > MAX_RECORD { fail Problem { message: "invalid VRL plugin result length" } }
+    if n > buf.len() {
+        buf.resize(n, 0)
+        if vrl_read(api, work, mut buf) != n { fail Problem { message: "inconsistent VRL result" } }
+    }
+    n
+}
+
+// vrl/src/abi.rs uses the same modes. Check-only compilations release
+// the program immediately, so directory checks do not retain all syntax trees.
+priv const VRL_REMAP: u8 = 0
+priv const VRL_FILTER: u8 = 1
+priv const VRL_OPTIMIZE: u8 = 2
+priv const VRL_CHECK_REMAP: u8 = 3
+priv const VRL_CHECK_FILTER: u8 = 4
+priv const VRL_RULE: u8 = 5
+priv const VRL_OPTIMIZE_RULE: u8 = 6
+priv const VRL_CHECK_RULE: u8 = 7
+
+priv fn compile_stage(api: Vrl, work: u64, src: VrlSource, mode: u8) -> i32
+    needs { VrlHost, std.sys.Fs } fails { Problem, std.sys.IoError } {
+    if !src.expression.is_empty() { return VrlHost.compile(api.plan, work, src.name, src.expression, mode) }
+    let code = rule_text(src.name)?
+    VrlHost.compile(api.plan, work, src.name, code, mode)
+}
+
+priv fn vrl_issue(src: VrlSource, mode: u8, message: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("{\"valid\":false")
+    attr(mut buf, "file", src.name)
+    attr(mut buf, "role", if mode == VRL_CHECK_FILTER { "filter" } else if mode == VRL_CHECK_RULE { "rule" } else { "remap" })
+    attr(mut buf, "error", message)
+    buf.push_str("}\n")
+    std.sys.Stdio.write_out(buf.view_of())?
+}
+
+priv fn prepare_vrl_stage(api: Vrl, work: u64, stage: VrlSource, mode: u8, mut buf: std.bytes.Bytes, mut native: VrlPredicate) -> bool
+    needs { VrlHost, std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let check = mode == VRL_CHECK_FILTER || mode == VRL_CHECK_REMAP || mode == VRL_CHECK_RULE
+    let status = compile_stage(api, work, stage, mode) catch {
+        Problem { message } => {
+            if !check { fail Problem { message: "${stage.name}: $message" } }
+            vrl_issue(stage, mode, message)?
+            return false
+        }
+        std.sys.IoError { kind, path } => {
+            if !check { fail std.sys.IoError { kind, path } }
+            vrl_issue(stage, mode, "I/O error $kind")?
+            return false
+        }
+    }
+    if status != 0 && status != 4 { fail Problem { message: "${stage.name}: VRL compiler failed" } }
+    if !check && status == 0 {
+        if mode == VRL_OPTIMIZE || mode == VRL_OPTIMIZE_RULE {
+            let len = vrl_result(api, work, mut buf)?
+            if native_predicate(buf.view_of()[0..len]) is .Some(code) { native = move code }
+        }
+        return true
+    }
+    let n = vrl_result(api, work, mut buf)?
+    if !check { fail Problem { message: buf.to_str_range(0, n) ?? "invalid VRL program" } }
+    std.sys.Stdio.write_out(buf.view_of()[0..n])?
+    std.sys.Stdio.write_out("\n")?
+    status == 0
+}
+
+priv fn compile_vrl(api: Vrl, cfg: RemapOptions, check: bool, mut native: VrlPredicates) -> u8
+    needs { VrlHost, std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let work = vrl_scratch(api)
+    defer { vrl_release(api, work) }
+    let buf = std.bytes.Bytes.new()
+    let count = cfg.stages.len() + cfg.rules.len() + (if cfg.predicate.name.is_empty() { 0 } else { 1 })
+    let rejected: u64 = 0
+    for stage in cfg.stages {
+        let mode = if check { VRL_CHECK_REMAP } else { VRL_REMAP }
+        if !prepare_vrl_stage(api, work, stage, mode, mut buf, mut native.filter)? { rejected += 1 }
+    }
+    if !cfg.predicate.name.is_empty() {
+        let mode = if check { VRL_CHECK_FILTER } else if !cfg.runtime && count == 1 { VRL_OPTIMIZE } else { VRL_FILTER }
+        if !prepare_vrl_stage(api, work, cfg.predicate, mode, mut buf, mut native.filter)? { rejected += 1 }
+    }
+    // Keep an all-or-nothing native pack. Any unsupported expression selects
+    // a single VRL target shared by all rules, in their original order.
+    let optimize = !check && !cfg.runtime && !has_remaps(cfg)
+    for rule in cfg.rules {
+        let mode = if check { VRL_CHECK_RULE } else if optimize { VRL_OPTIMIZE_RULE } else { VRL_RULE }
+        let code = VrlPredicate {}
+        if !prepare_vrl_stage(api, work, rule, mode, mut buf, mut code)? { rejected += 1 }
+        if optimize && code.code.is_empty() {
+            native.rules.clear()
+            optimize = false
+        } else if optimize { native.rules.push(move code) }
+    }
+    if check { std.sys.Stdio.eprintln("{\"files\":$count,\"compiled\":${count - rejected},\"rejected_files\":$rejected}") }
+    if rejected > 0 { 2 } else { 0 }
+}
+
+priv fn vrl_operand(mut list: Vec<VrlSource>, move operand: str) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    if operand.is_empty() { fail Problem { message: "empty VRL program path" } }
+    if (try std.sys.Fs.stat(operand)) is .Ok(info) && info.kind == .Dir {
+        let paths: Vec<str> = []
+        find_rules(mut paths, operand, 0, true)?
+        if paths.is_empty() { fail Problem { message: "no .vrl files in '$operand'" } }
+        paths.sort()
+        for path in paths {
+            list.push(VrlSource { name: path.clone(), storage_id: std.path.relative(operand, path) })
+        }
+    } else {
+        let label = std.path.file_name(operand) ?? fail Problem { message: "invalid VRL file '$operand'" }
+        list.push(VrlSource { name: move operand, storage_id: move label })
+    }
+}
+
+priv fn expand_vrl_rules(mut cfg: RemapOptions) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let files: Vec<VrlSource> = []
+    let names: Set<str> = Set.new()
+    for operand in cfg.rules { vrl_operand(mut files, operand.name.clone())? }
+    for rule in files {
+        if !names.insert(rule.name.clone()) { fail Problem { message: "duplicate VRL rule '${rule.name}'" } }
+    }
+    cfg.rules = move files
+}
+
+priv fn check_vrl(args: Vec<str>) -> u8 needs { VrlHost, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let cfg = RemapOptions {}
+    let zone_set = false
+    let i: u64 = 1
+    let end = false
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if end || !arg.starts_with("-") { vrl_operand(mut cfg.stages, move arg)? }
+        else if arg == "-r" || arg == "--rule" { cfg.rules.push(VrlSource { name: argument(args, mut i)? }) }
+        else if arg == "--" { end = true }
+        else if arg == "--vrl-filter" || arg == "--vrl-timezone" || arg == "--vrl-expr" || arg == "--vrl-filter-expr" {
+            if arg == "--vrl-timezone" {
+                if zone_set { fail Problem { message: "duplicate --vrl-timezone" } }
+                zone_set = true
+            }
+            remap_option(mut cfg, arg, argument(args, mut i)?)?
+        } else { fail Problem { message: "unknown vrl-check option '$arg'" } }
+    }
+    if !has_vrl(cfg) { fail Problem { message: "vrl-check requires a VRL program" } }
+    expand_vrl_rules(mut cfg)?
+    let api = open_vrl(cfg)?
+    defer { close_vrl(api) }
+    let unused = VrlPredicates {}
+    compile_vrl(api, cfg, true, mut unused)?
+}

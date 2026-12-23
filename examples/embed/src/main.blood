@@ -1,0 +1,52 @@
+namespace embed
+
+// Ordinary consumer of the BloodLog package. Only normalized NDJSON data
+// crosses the boundary. The embedding application controls standard output.
+priv fn demo() needs { std.sys.Stdio } fails { bloodlog.Problem, std.sys.IoError } {
+    let opts = bloodlog.EngineOptions { predicate: "event=failure", watermark: "2s", cooldown: "10s" }
+    let stream = bloodlog.Engine.new(.Threshold { by: "user", within: "1m", count: 2 }, opts)?
+    stream.push(r#"{"ts":12,"user":"ann","event":"failure"}"#)?
+    stream.push(r#"{"ts":11,"user":"ann","event":"failure"}
+{"ts":14,"user":"ann","event":"success"}"#)?
+    let stats = bloodlog.Engine.finish(move stream)?
+    if stats.rows != 3 || stats.detections != 1 {
+        fail bloodlog.Problem { message: "unexpected number of events" }
+    }
+}
+
+// Supply the absolute installation root to use a real VRL program. The
+// callback can read from a queue. None closes the input and drains state.
+priv fn remap(root: str) needs { std.sys.Stdio, std.sys.Fs, bloodlog.VrlRuntime }
+    fails { bloodlog.Problem, std.sys.IoError } {
+    let options = bloodlog.EngineOptions { select: "account" }
+    let stream = bloodlog.Engine.new(.Events, options)?
+    let rule = bloodlog.InlineRule { id: "demo.login", code: r#".account == "ann""# }
+    let program = bloodlog.VrlProgram { root: root.clone(), remap: ".account = downcase!(.user)",
+        predicate: ".active == true", rules: [move rule] }
+    let chunks = [r#"{"user":"ANN","active":true}"#, r#"{"user":"tom","active":false}"#]
+    let i: u64 = 0
+    let stats = bloodlog.Engine.run_vrl(move stream, program) {
+        if i >= chunks.len() { return .None }
+        i += 1
+        .Some(chunks[i - 1].clone())
+    }?
+    if stats.detections != 1 || stats.vrl_filtered != 1 || stats.rows != 2 {
+        fail bloodlog.Problem { message: "unexpected VRL outcome" }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, bloodlog.VrlRuntime } {
+        try {
+            let args = std.os.args()
+            if args.is_empty() { demo()? } else { remap(args[0])? }
+            0
+        } catch {
+            bloodlog.Problem { message } => {
+                std.sys.Stdio.eprintln(message)
+                2
+            }
+            std.sys.IoError { .. } => 1
+        }
+    }
+}

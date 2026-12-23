@@ -1,0 +1,311 @@
+namespace bloodlog
+
+@derive(Copy, Eq)
+priv enum Operator { Eq, Ne, Has, Prefix, Suffix, Match, Lt, Le, Gt, Ge, Exists, Missing, Null, NonNull, Cidr }
+
+priv struct Predicate {
+    priv key: Field
+    priv op: Operator
+    priv value: str = ""
+    priv insensitive: bool = false
+    priv pattern: Option<Box<regex.Matcher>> = .None
+    priv network: Option<Network> = .None
+    priv reference: Option<Field> = .None
+    priv unbound: bool = false
+    priv windash: bool = false
+    priv offsets: Vec<str> = []
+    priv grams: CheckGrams = CheckGrams {}
+}
+
+priv fn predicate(key: str, op: Operator, value: str, insensitive: bool) -> Predicate fails { Problem } {
+    let path = field(key)?
+    if op == .Match {
+        let pattern = regex.Matcher.compile(value, regex.CompileOptions { budget: .Runtime }) ?? fail Problem { message: "invalid or unsupported regular expression on '$key'" }
+        return Predicate { key: move path, op, value: value.clone(), pattern: .Some(Box.new(move pattern)) }
+    }
+    if op == .Lt || op == .Le || op == .Gt || op == .Ge {
+        let _ = std.num.parse_f64(value) ?? fail Problem { message: "expected a number after comparison on '$key'" }
+    }
+    let encoded = if insensitive { std.text.lower(value) } else { value.clone() }
+    Predicate { key: move path, op, value: move encoded, insensitive }
+}
+
+priv fn compare_number(lhs: str, rhs: str, op: Operator) -> bool {
+    let left: Option<i64> = try std.num.parse_i64(lhs)
+    let right: Option<i64> = try std.num.parse_i64(rhs)
+    if left is .Some(a) {
+        if right is .Some(b) {
+            return if op == .Lt { a < b } else if op == .Le { a <= b } else if op == .Gt { a > b } else { a >= b }
+        }
+    }
+    let unsigned_left: Option<u64> = try std.num.parse_u64(lhs)
+    let unsigned_right: Option<u64> = try std.num.parse_u64(rhs)
+    if unsigned_left is .Some(a) {
+        if unsigned_right is .Some(b) {
+            return if op == .Lt { a < b } else if op == .Le { a <= b } else if op == .Gt { a > b } else { a >= b }
+        }
+    }
+    let a = std.num.parse_f64(lhs) ?? return false
+    let b = std.num.parse_f64(rhs) ?? return false
+    if op == .Lt { a < b } else if op == .Le { a <= b } else if op == .Gt { a > b } else { a >= b }
+}
+
+priv fn test_scalar(p: Predicate, v: std.json.DocNode) -> bool {
+    if p.op == .Null { return v.is_null() }
+    if p.op == .NonNull { return !v.is_null() }
+    if v.is_null() || v.is_object() || v.is_array() { return false }
+    if !p.insensitive && !p.windash && (p.op == .Eq || p.op == .Ne) {
+        let bytes = v.as_str_bytes() ?? v.raw_bytes()
+        return std.bytes.eq(bytes, p.value) == (p.op == .Eq)
+    }
+    let raw = as_text(v)
+    if p.network is .Some(net) { return in_network(net, raw) }
+    if !p.offsets.is_empty() {
+        for piece in p.offsets { if raw.contains(piece) { return true } }
+        return false
+    }
+    if p.windash { raw = normalize_dashes(raw) }
+    let s = if p.insensitive { std.text.lower(raw) } else { move raw }
+    match p.op {
+        .Eq => s == p.value
+        .Ne => s != p.value
+        .Has => s.contains(p.value)
+        .Prefix => s.starts_with(p.value)
+        .Suffix => s.ends_with(p.value)
+        .Match => if p.pattern is .Some(m) { regex.is_match(m.view(), s) } else { false }
+        _ => compare_number(s, p.value, p.op)
+    }
+}
+
+priv fn matches_predicate(row: std.json.DocNode, p: Predicate) -> bool {
+    if p.unbound { return keyword_match(row, p) }
+    if p.reference is .Some(ref_key) { return compare_fields(row, p, ref_key) }
+    let result = lookup(row, p.key) { v =>
+        if p.op == .Exists { return true }
+        if p.op == .Missing { return false }
+        if v.is_array() {
+            let it = v.elems()
+            while it.next(v) is .Some(elem) {
+                if test_scalar(p, elem) { return true }
+            }
+            return false
+        }
+        test_scalar(p, v)
+    }
+    result ?? (p.op == .Missing)
+}
+
+@derive(Copy, Eq)
+priv enum Logic { Open, Or, And, Not, Test { index: u64 } }
+
+/// Compiled BloodLog predicate for repeated in-process use.
+pub struct Matcher {
+    priv expression: str = ""
+    priv predicates: Vec<Predicate> = []
+    priv code: Vec<Logic> = []
+}
+
+/// The caller retains ownership of the parsed object.
+pub fn Matcher.matches(filter: Matcher, row: std.json.DocNode) -> bool {
+    if !row.is_object() { return false }
+    if filter.code.is_empty() { return true }
+    if filter.code.len() == 1 { return matches_predicate(row, filter.predicates[0]) }
+    evaluate(filter.code) { i => matches_predicate(row, filter.predicates[i]) }
+}
+
+priv fn evaluate(code: Vec<Logic>, truth: (u64) -> bool) -> bool {
+    let stack: [bool; 256] = [false; 256]
+    let n: u64 = 0
+    for op in code {
+        match op {
+            .Test { index } => {
+                stack[n] = truth(index)
+                n += 1
+            }
+            .Not => stack[n - 1] = !stack[n - 1]
+            .And => {
+                n -= 1
+                stack[n - 1] = stack[n - 1] && stack[n]
+            }
+            .Or => {
+                n -= 1
+                stack[n - 1] = stack[n - 1] || stack[n]
+            }
+            .Open => return false
+        }
+    }
+    stack[0]
+}
+
+priv struct Token {
+    priv text: str
+    priv quoted: bool = false
+}
+
+priv fn blank(b: u8) -> bool { b == ' ' || b == '\t' || b == '\r' || b == '\n' }
+priv fn symbol(b: u8) -> bool { b == '=' || b == '!' || b == '<' || b == '>' || b == '~' }
+
+priv fn tokenize(s: str) -> Vec<Token> fails { Problem } {
+    let tokens: Vec<Token> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if blank(c) {
+            i += 1
+            continue
+        }
+        let start = i
+        i += 1
+        if c == 39 || c == '"' {
+            let part = i
+            let value = ""
+            loop {
+                if i == s.len() { fail Problem { message: "unterminated quoted string" } }
+                if s.byte(i) != c {
+                    i += 1
+                    continue
+                }
+                value.push(s[part..i])
+                i += 1
+                if i == s.len() || s.byte(i) != c { break }
+                part = i
+                i += 1
+            }
+            tokens.push(Token { text: move value, quoted: true })
+        } else {
+            if symbol(c) {
+                if i < s.len() && s.byte(i) == '=' { i += 1 }
+            } else if c != '(' && c != ')' && c != ',' {
+                while i < s.len() {
+                    let b = s.byte(i)
+                    if blank(b) || symbol(b) || b == '(' || b == ')' || b == ',' || b == '"' || b == 39 { break }
+                    i += 1
+                }
+            }
+            tokens.push(Token { text: s[start..i].clone() })
+        }
+        if tokens.len() > 1024 { fail Problem { message: "too many tokens" } }
+    }
+    tokens
+}
+
+priv fn token_at(tokens: Vec<Token>, i: u64) -> str fails { Problem } {
+    if i >= tokens.len() { fail Problem { message: "incomplete expression" } }
+    tokens[i].text.clone()
+}
+
+priv fn keyword(tok: Token) -> str {
+    if tok.quoted { "" } else { std.text.ascii_lower_str(tok.text) }
+}
+
+priv fn punctuation(tok: Token) -> bool {
+    if tok.quoted || tok.text.is_empty() { return false }
+    let b = tok.text.byte(0)
+    symbol(b) || b == '(' || b == ')' || b == ','
+}
+
+priv fn parse_atom(tokens: Vec<Token>, mut i: u64) -> Predicate fails { Problem } {
+    let key = token_at(tokens, i)?
+    if punctuation(tokens[i]) { fail Problem { message: "expected a field name" } }
+    i += 1
+    let op = std.text.ascii_lower_str(token_at(tokens, i)?)
+    if tokens[i].quoted { fail Problem { message: "expected an unquoted operator" } }
+    i += 1
+    if op == "exists" || op == "missing" {
+        return predicate(key, if op == "exists" { .Exists } else { .Missing }, "", false)?
+    }
+    let value = token_at(tokens, i)?
+    if punctuation(tokens[i]) { fail Problem { message: "expected a value after '$op' (quote special characters)" } }
+    let null = !tokens[i].quoted && value == "null"
+    i += 1
+    let parsed: Operator = match op {
+        "=" | "==" => if null { .Null } else { .Eq }
+        "!=" => if null { .NonNull } else { .Ne }
+        ">" => .Gt
+        ">=" => .Ge
+        "<" => .Lt
+        "<=" => .Le
+        "~" | "matches" => .Match
+        "contains" | "icontains" => .Has
+        "startswith" => .Prefix
+        "endswith" => .Suffix
+        "ieq" => .Eq
+        "cidr" => .Cidr
+        _ => fail Problem { message: "unknown operator '$op'" }
+    }
+    if parsed == .Cidr { return Predicate { key: field(key)?, op: parsed, network: .Some(network(value)?) } }
+    predicate(key, parsed, value, op == "icontains" || op == "ieq")?
+}
+
+// Shunting yard shared by the query and Sigma condition compilers.
+// Both produce bounded postfix programs. Invalid programs never reach workers.
+priv fn logic(tokens: Vec<Token>, term: (mut u64) -> Result<u64, Problem>) -> Vec<Logic> fails { Problem } {
+    let i: u64 = 0
+    let pending: Vec<Logic> = []
+    let code: Vec<Logic> = []
+    let want_term = true
+    let terms: u64 = 0
+    while i < tokens.len() {
+        let word = keyword(tokens[i])
+        if want_term {
+            if word == "not" || word == "(" {
+                pending.push(if word == "not" { .Not } else { .Open })
+                i += 1
+            } else {
+                if word == "and" || word == "or" || word == ")" { fail Problem { message: "expected a predicate" } }
+                if terms >= 256 { fail Problem { message: "maximum 256 predicates per expression" } }
+                terms += 1
+                let index = match term(mut i) { .Ok(n) => n, .Err(e) => fail e }
+                code.push(.Test { index })
+                want_term = false
+            }
+        } else {
+            if word == ")" {
+                loop {
+                    let op = pending.pop() ?? fail Problem { message: "unmatched ')'" }
+                    if op == .Open { break }
+                    code.push(op)
+                }
+            } else {
+                if word != "and" && word != "or" { fail Problem { message: "expected 'and' or 'or', got '$word'" } }
+                while !pending.is_empty() {
+                    let top = pending[pending.len() - 1]
+                    if top == .Open || (word == "and" && top == .Or) { break }
+                    let _ = pending.pop() ?? .Open
+                    code.push(top)
+                }
+                pending.push(if word == "and" { .And } else { .Or })
+                want_term = true
+            }
+            i += 1
+        }
+    }
+    if want_term { fail Problem { message: "expected a predicate" } }
+    while !pending.is_empty() {
+        let op = pending.pop() ?? .Open
+        if op == .Open { fail Problem { message: "unmatched '('" } }
+        code.push(op)
+    }
+    code
+}
+
+pub fn Matcher.compile(s: str) -> Matcher fails { Problem } {
+    let f = filter_tokens(tokenize(s)?)?
+    f.expression = s.clone()
+    f
+}
+
+priv fn filter_tokens(tokens: Vec<Token>) -> Matcher fails { Problem } {
+    let preds: Vec<Predicate> = []
+    let code = logic(tokens) { mut i =>
+        let parsed: Result<Predicate, Problem> = try parse_atom(tokens, mut i)
+        match parsed {
+            .Ok(p) => {
+                preds.push(move p)
+                .Ok(preds.len() - 1)
+            }
+            .Err(e) => .Err(e)
+        }
+    }?
+    Matcher { predicates: move preds, code: move code }
+}

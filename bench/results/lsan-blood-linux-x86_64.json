@@ -1,0 +1,66 @@
+{
+  "blood": "blood 0.0.19 (#5e13f0cd, store vintage #c0ae8ad1)",
+  "cli": [
+    {
+      "batches": 1,
+      "exit": 0,
+      "input_mib": 1,
+      "jobs": 1,
+      "reported_bytes": 0,
+      "rows": 131072,
+      "sites": {}
+    },
+    {
+      "batches": 1,
+      "exit": 23,
+      "input_mib": 1,
+      "jobs": 3,
+      "reported_bytes": 323640,
+      "rows": 131072,
+      "sites": {
+        "std.rt.pool_init_slot_with": 221184,
+        "std.rt.pool_start_init_body": 73728,
+        "std.sys.telemetry_read_small": 28728
+      }
+    },
+    {
+      "batches": 32,
+      "exit": 23,
+      "input_mib": 32,
+      "jobs": 3,
+      "reported_bytes": 323640,
+      "rows": 4194304,
+      "sites": {
+        "std.rt.pool_init_slot_with": 221184,
+        "std.rt.pool_start_init_body": 73728,
+        "std.sys.telemetry_read_small": 28728
+      }
+    },
+    {
+      "batches": 128,
+      "exit": 23,
+      "input_mib": 128,
+      "jobs": 3,
+      "reported_bytes": 323640,
+      "rows": 16777216,
+      "sites": {
+        "std.rt.pool_init_slot_with": 221184,
+        "std.rt.pool_start_init_body": 73728,
+        "std.sys.telemetry_read_small": 28728
+      }
+    }
+  ],
+  "kernel": "6.18.58.1-microsoft-standard-WSL2",
+  "machine": "x86_64",
+  "standalone_par_map_1000": {
+    "exit": 23,
+    "reported_bytes": 323640,
+    "sites": {
+      "std.rt.pool_init_slot_with": 221184,
+      "std.rt.pool_start_init_body": 73728,
+      "std.sys.telemetry_read_small": 28728
+    }
+  },
+  "suppressions": [],
+  "system": "Linux"
+}

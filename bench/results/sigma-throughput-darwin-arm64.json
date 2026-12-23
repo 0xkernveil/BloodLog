@@ -1,0 +1,308 @@
+{
+  "platform": "Darwin",
+  "machine": "arm64",
+  "revision": "7e5653f48a85fd2e12f79f2ead7451776e49dce0",
+  "threads": 4,
+  "rules": 3163,
+  "fixture_repeats": 210,
+  "runs": 3,
+  "seed": 719,
+  "versions": {
+    "indexed": "BloodLog 0.2.0-dev",
+    "linear": "BloodLog 0.2.0-dev",
+    "baseline": "BloodLog 0.1.0-dev"
+  },
+  "sha256": {
+    "indexed": "eba97a15913c72f33023c41d25283c1f6bb3c7cfa54a27155320c9091069bb67",
+    "linear": "eba97a15913c72f33023c41d25283c1f6bb3c7cfa54a27155320c9091069bb67",
+    "baseline": "1ada164a6fa576c58dcce6331b99017bbc12cc5f4f3b4a4543064fd4cd1c76a9"
+  },
+  "workloads": {
+    "fixtures": {
+      "rows": 100170,
+      "bytes": 400018080,
+      "input_sha256": "20819ebc2271153da8e0f396dcfd0f9bb4cd1051665b7b087138412b84c6d13f",
+      "measurements": {
+        "indexed": {
+          "samples": [
+            {
+              "seconds": 5.19763,
+              "rss_bytes": 77332480
+            },
+            {
+              "seconds": 5.141105,
+              "rss_bytes": 77627392
+            },
+            {
+              "seconds": 5.395081,
+              "rss_bytes": 77840384
+            }
+          ],
+          "median_seconds": 5.19763,
+          "rows_per_second": 19272.25
+        },
+        "baseline": {
+          "samples": [
+            {
+              "seconds": 19.455953,
+              "rss_bytes": 73351168
+            },
+            {
+              "seconds": 18.805532,
+              "rss_bytes": 73170944
+            },
+            {
+              "seconds": 19.233878,
+              "rss_bytes": 73220096
+            }
+          ],
+          "median_seconds": 19.233878,
+          "rows_per_second": 5208.0
+        },
+        "linear": {
+          "samples": [
+            {
+              "seconds": 18.860075,
+              "rss_bytes": 76447744
+            },
+            {
+              "seconds": 19.675048,
+              "rss_bytes": 76627968
+            },
+            {
+              "seconds": 19.508352,
+              "rss_bytes": 76070912
+            }
+          ],
+          "median_seconds": 19.508352,
+          "rows_per_second": 5134.72
+        }
+      },
+      "plan": {
+        "sigma_profiles": 126,
+        "sigma_eventid_rules": 342,
+        "sigma_literal_rules": 2954,
+        "sigma_candidates": 76497330,
+        "sigma_pruned": 72719640
+      },
+      "matched": 98490,
+      "detections": 178710,
+      "rules_fired": 495,
+      "ordered_evidence_sha256": "dcc1d96878e48e893864960dc53b93ab710d65e57883a03c1561a6e71f2a0176"
+    },
+    "office": {
+      "rows": 100000,
+      "bytes": 44625411,
+      "input_sha256": "82c53922a95e5200e987f376746f9176ecff8ba13df74727ce53802dfe699349",
+      "measurements": {
+        "indexed": {
+          "samples": [
+            {
+              "seconds": 0.983798,
+              "rss_bytes": 74792960
+            },
+            {
+              "seconds": 0.910731,
+              "rss_bytes": 75268096
+            },
+            {
+              "seconds": 1.07465,
+              "rss_bytes": 75546624
+            }
+          ],
+          "median_seconds": 0.983798,
+          "rows_per_second": 101646.88
+        },
+        "linear": {
+          "samples": [
+            {
+              "seconds": 2.834285,
+              "rss_bytes": 74481664
+            },
+            {
+              "seconds": 3.082641,
+              "rss_bytes": 74891264
+            },
+            {
+              "seconds": 3.147527,
+              "rss_bytes": 74792960
+            }
+          ],
+          "median_seconds": 3.082641,
+          "rows_per_second": 32439.72
+        },
+        "baseline": {
+          "samples": [
+            {
+              "seconds": 2.945275,
+              "rss_bytes": 71385088
+            },
+            {
+              "seconds": 3.66622,
+              "rss_bytes": 71532544
+            },
+            {
+              "seconds": 3.250138,
+              "rss_bytes": 71417856
+            }
+          ],
+          "median_seconds": 3.250138,
+          "rows_per_second": 30767.92
+        }
+      },
+      "control_hits": {
+        "0badd08f-c6a3-4630-90d3-6875cca440be": 10000
+      },
+      "control_classification": {
+        "informational": 10000,
+        "false_positives": 0
+      },
+      "plan": {
+        "sigma_profiles": 126,
+        "sigma_eventid_rules": 342,
+        "sigma_literal_rules": 2954,
+        "sigma_candidates": 26450000,
+        "sigma_pruned": 25190000
+      },
+      "matched": 10000,
+      "detections": 10000,
+      "rules_fired": 1,
+      "ordered_evidence_sha256": "f9421e85e0c83110737d0448e0b3ea341ac28d5d035352ad8f2111a49c466866"
+    },
+    "missing_parent": {
+      "rows": 100000,
+      "bytes": 43985411,
+      "input_sha256": "d2eea8773fe4bafa8dd61f074397b483762839dc0e92bdd39302143dd61a6fe6",
+      "measurements": {
+        "linear": {
+          "samples": [
+            {
+              "seconds": 2.998386,
+              "rss_bytes": 74547200
+            },
+            {
+              "seconds": 2.928967,
+              "rss_bytes": 74645504
+            },
+            {
+              "seconds": 3.02324,
+              "rss_bytes": 74661888
+            }
+          ],
+          "median_seconds": 2.998386,
+          "rows_per_second": 33351.28
+        },
+        "baseline": {
+          "samples": [
+            {
+              "seconds": 2.932112,
+              "rss_bytes": 71352320
+            },
+            {
+              "seconds": 2.938236,
+              "rss_bytes": 71319552
+            },
+            {
+              "seconds": 3.000764,
+              "rss_bytes": 71548928
+            }
+          ],
+          "median_seconds": 2.938236,
+          "rows_per_second": 34034.03
+        },
+        "indexed": {
+          "samples": [
+            {
+              "seconds": 0.913609,
+              "rss_bytes": 75235328
+            },
+            {
+              "seconds": 0.933072,
+              "rss_bytes": 75431936
+            },
+            {
+              "seconds": 0.904091,
+              "rss_bytes": 75251712
+            }
+          ],
+          "median_seconds": 0.913609,
+          "rows_per_second": 109456.01
+        }
+      },
+      "control_hits": {
+        "0badd08f-c6a3-4630-90d3-6875cca440be": 10000,
+        "d2b7a134-9c3e-4f8a-b56d-e0c1f8a29b47": 20000
+      },
+      "control_classification": {
+        "informational": 10000,
+        "false_positives": 20000
+      },
+      "plan": {
+        "sigma_profiles": 126,
+        "sigma_eventid_rules": 342,
+        "sigma_literal_rules": 2954,
+        "sigma_candidates": 26450000,
+        "sigma_pruned": 25190000
+      },
+      "matched": 30000,
+      "detections": 30000,
+      "rules_fired": 2,
+      "ordered_evidence_sha256": "a65f46cb2e9ed7289870d2797424faf3cb6ff36a42f36380b38b783fc4209079"
+    },
+    "security": {
+      "rows": 62031,
+      "bytes": 31526912,
+      "input_sha256": "b3f8498d8a99740f7381518fd332cbb67c0bfed0a5b4320d407e485b3ee682fb",
+      "measurements": {
+        "indexed": {
+          "samples": [
+            {
+              "seconds": 0.421932,
+              "rss_bytes": 90734592
+            },
+            {
+              "seconds": 0.431797,
+              "rss_bytes": 90750976
+            },
+            {
+              "seconds": 0.441418,
+              "rss_bytes": 90472448
+            }
+          ],
+          "median_seconds": 0.431797,
+          "rows_per_second": 143657.78
+        },
+        "linear": {
+          "samples": [
+            {
+              "seconds": 1.158621,
+              "rss_bytes": 91602944
+            },
+            {
+              "seconds": 1.149496,
+              "rss_bytes": 92307456
+            },
+            {
+              "seconds": 1.145275,
+              "rss_bytes": 91111424
+            }
+          ],
+          "median_seconds": 1.149496,
+          "rows_per_second": 53963.65
+        }
+      },
+      "plan": {
+        "sigma_profiles": 126,
+        "sigma_eventid_rules": 342,
+        "sigma_literal_rules": 2954,
+        "sigma_candidates": 715361,
+        "sigma_pruned": 624275
+      },
+      "matched": 3657,
+      "detections": 3658,
+      "rules_fired": 9,
+      "ordered_evidence_sha256": "a91453d626207704de0a794bf7ab8a3b8a2c66af3327ce663df1dde381d9d984"
+    }
+  },
+  "native_evtx_sha256": "e46300862fd99d246c621e0c021f1b94dc4a5ba463fa4200bdaffe437b938936"
+}

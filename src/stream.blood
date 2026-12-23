@@ -1,0 +1,115 @@
+namespace bloodlog
+
+priv fn read_chunk(fd: Option<std.os.Fd>, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    match fd {
+        .Some(file) => std.sys.Fs.read_some(file, mut into)?
+        .None => std.sys.Stdio.read_in(mut into)?
+    }
+}
+
+// stdin can deliver the UTF-8 BOM one byte at a time. Only wait for more
+// bytes when the entire chunk is an unfinished BOM prefix.
+priv fn read_text_chunk(fd: Option<std.os.Fd>, mut into: std.bytes.Bytes, mut first: bool) -> u64
+    needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let n = read_chunk(fd, mut into)?
+    if !first || n == 0 { return n }
+    first = false
+    if into.view_of()[0] != 239 { return n }
+    while into.len() < 3 {
+        if read_chunk(fd, mut into)? == 0 { break }
+    }
+    let start = csv.bom_len(into.view_of())
+    if start == 0 { return into.len() }
+    if start == into.len() {
+        into.clear()
+        return read_chunk(fd, mut into)?
+    }
+    let clean = std.bytes.Bytes.with_capacity(into.cap())
+    clean.push_bytes(into.view_of()[start..into.len()])
+    into = move clean
+    into.len()
+}
+
+priv fn pump(mut state: Reducer, p: Plan, name: str, interactive: bool, read: (mut std.bytes.Bytes) -> Result<u64, std.sys.IoError>)
+    needs { VrlHost, std.sys.Stdio, std.tasks.Tasks } fails { Problem, std.sys.IoError } {
+    let input = std.bytes.Bytes.with_capacity(BATCH)
+    let carry = std.bytes.Bytes.new()
+    let offset: u64 = 0
+    let join = p.join_audit && source(p.input, name)? == .Audit
+    let audit_stream = AuditStream {}
+    loop {
+        input.clear()
+        let n = match read(mut input) { .Ok(n) => n, .Err(e) => fail e }
+        if n == 0 { break }
+        let data = input.view_of()
+        let from: u64 = 0
+        if !carry.is_empty() {
+            let end = std.bytes.find_byte(data, 0, data.len(), '\n')
+            if carry.len() + end > MAX_RECORD { fail Problem { message: "$name:${offset + 1}: record exceeds 8 MiB" } }
+            carry.push_bytes(data[0..end])
+            if end == data.len() { continue }
+            carry.push_byte('\n')
+            if join { audit_feed(mut audit_stream, mut state, p, carry.view_of(), name, mut offset)? }
+            else { batch(mut state, p, carry.view_of(), name, mut offset)? }
+            carry.clear()
+            from = end + 1
+        }
+        let cut = data.len()
+        while cut > from && data[cut - 1] != '\n' { cut -= 1 }
+        if cut > from {
+            if join { audit_feed(mut audit_stream, mut state, p, data[from..cut], name, mut offset)? }
+            else { batch(mut state, p, data[from..cut], name, mut offset)? }
+        }
+        carry.push_bytes(data[cut..data.len()])
+        if interactive {
+            if join { flush_audit(mut audit_stream, mut state, p, name)? }
+            flush(mut state.writer)?
+        }
+    }
+    if join {
+        if !carry.is_empty() { audit_feed(mut audit_stream, mut state, p, carry.view_of(), name, mut offset)? }
+        drain_audit(mut audit_stream, mut state, p, name, true)?
+        flush_audit(mut audit_stream, mut state, p, name)?
+    } else if !carry.is_empty() { batch(mut state, p, carry.view_of(), name, mut offset)? }
+}
+
+priv fn stream(mut state: Reducer, p: Plan, name: str, fd: Option<std.os.Fd>) needs { VrlHost, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, Problem } {
+    let first = true
+    match source(p.input, name)? {
+        .Lines | .Raw | .Syslog | .Audit => pump(mut state, p, name, fd.is_none(), { mut b => try read_text_chunk(fd, mut b, mut first) })?
+        .Parquet | .Evtx | .AuditEvent => fail Problem { message: "internal decoder routing error" }
+        .Json => stream_json(mut state, p, name, fd)?
+        .Csv => stream_csv(mut state, p, name, fd)?
+    }
+}
+
+priv fn execute(p: Plan) -> str needs { EvtxHost, VrlHost, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, Problem } {
+    let state = Reducer { writer: start(p) }
+    for i in 0..p.paths.len() {
+        state.file_index = i
+        let path = p.paths[i].clone()
+        let kind = source(p.input, path)?
+        if kind == .Parquet && count_parquet(mut state, p, path)? { continue }
+        if kind == .Evtx {
+            decode_evtx(mut state, p, path)?
+            state.native_evtx += 1
+            continue
+        }
+        if kind == .Parquet {
+            decode_parquet(mut state, p, path)?
+            state.adapter_files += 1
+            continue
+        }
+        let fd: Option<std.os.Fd> = if path == "-" { .None } else { .Some(std.sys.Fs.open(path, .Read)?) }
+        defer { close_file(move fd) }
+        stream(mut state, p, path, fd)?
+    }
+    close_query(mut state, p)?
+}
+
+priv fn close_file(move fd: Option<std.os.Fd>) needs { std.sys.Fs } {
+    match move fd {
+        .Some(file) => { std.sys.Fs.close(move file) ?? () }
+        .None => {}
+    }
+}

@@ -1,0 +1,185 @@
+namespace bloodlog
+
+// A process instance is identified by its input row. A PID is only a
+// time-dependent lookup key, scoped by host. A known GUID takes precedence.
+priv struct Process {
+    priv row: u64
+    priv ts: Option<i64>
+    priv host: str
+    priv pid: str
+    priv ppid: str
+    priv image: str
+    priv guid: str
+    priv parent_guid: str
+    priv exit: bool
+}
+
+priv struct Node {
+    priv row: u64
+    priv depth: u64
+    priv guid_key: str
+    priv index: u64
+}
+
+priv struct Forest {
+    priv outline: Outline = Outline {}
+    priv live: Map<str, Node> = Map.new()
+    priv by_guid: Map<str, str> = Map.new()
+    priv last: i64 = std.i64.MIN
+    priv orphans: u64 = 0
+    priv reused: u64 = 0
+    priv exits: u64 = 0
+    priv key_bytes: u64 = 0
+}
+
+priv fn pick(row: std.json.DocNode, names: [str]) -> str {
+    for name in names {
+        if row.get(name) is .Some(v) {
+            if v.is_str() || v.is_number() { return as_text(v) }
+        } else if name.contains(".") {
+            let key = field(name) ?? continue
+            let value = lookup(row, key) { v =>
+                if v.is_str() || v.is_number() { as_text(v) } else { "" }
+            } ?? continue
+            if !value.is_empty() { return value }
+        }
+    }
+    ""
+}
+
+priv fn pid_text(s: str) -> str {
+    if s.starts_with("0x") || s.starts_with("0X") {
+        let n = std.num.parse_u64_radix(s[2..s.len()], 16) ?? return ""
+        return "$n"
+    }
+    let n = std.num.parse_u64(s) ?? return ""
+    "$n"
+}
+
+priv fn capture_process(mut part: Partial, p: Plan, row: std.json.DocNode) {
+    let code = pick(row, ["EventID", "event_id", "event.code"])
+    let action = std.text.ascii_lower_str(pick(row, ["action", "event.action"]))
+    let kind = pick(row, ["type"])
+    let service = std.text.ascii_lower_str(pick(row, ["logsource.service", "Channel"]))
+    if !service.is_empty() {
+        if (code == "1" || code == "5") && service != "sysmon" && service != "microsoft-windows-sysmon/operational" { return }
+        if (code == "4688" || code == "4689") && service != "security" { return }
+    }
+    let exit = code == "5" || code == "4689" || action == "exit" || action == "stop" || action == "terminate"
+    if !exit && !code.is_empty() && code != "1" && code != "4688" { return }
+    if kind == "SYSCALL" {
+        let call = pick(row, ["syscall"])
+        let success = pick(row, ["success"])
+        let arch = std.text.ascii_lower_str(pick(row, ["arch"]))
+        let x64 = arch.is_empty() || arch == "c000003e" || arch == "x86_64" || arch == "0xc000003e"
+        let arm = arch == "c00000b7" || arch == "aarch64" || arch == "arm64" || arch == "0xc00000b7"
+        let exec = (x64 && (call == "59" || call == "322")) || (arm && (call == "221" || call == "281"))
+        if success == "no" || success == "0" || success == "false" || !(exec || call == "execve" || call == "execveat") { return }
+    }
+    let security = code == "4688" || row.get("NewProcessId").is_some()
+    let pid = if security { pid_text(pick(row, ["NewProcessId", "pid"])) }
+        else { pid_text(pick(row, ["pid", "ProcessId", "ProcessID", "process_id", "process.pid"])) }
+    if pid.is_empty() { return }
+    let ppid = if security { pid_text(pick(row, ["CreatorProcessId", "ParentProcessId", "ProcessId", "ppid"])) }
+        else { pid_text(pick(row, ["ppid", "ParentProcessId", "parent_pid", "parent_process_id", "process.parent.pid"])) }
+    let guid = std.text.ascii_lower_str(pick(row, ["ProcessGuid", "ProcessGUID", "process_guid"]))
+    let parent_guid = std.text.ascii_lower_str(pick(row, ["ParentProcessGuid", "ParentProcessGUID", "parent_process_guid"]))
+    if !exit && ppid.is_empty() && parent_guid.is_empty() && code.is_empty() && action != "start" { return }
+    let host = pick(row, ["host", "Computer", "computer", "hostname", "node", "host.name", "device_hostname"])
+    let image = pick(row, ["image", "Image", "NewProcessName", "exe", "comm", "process_name", "process.executable"])
+    let t = event_time(row, p.time_key)
+    if t.is_none() && p.time_key.is_some() {
+        part.invalid += 1
+        if !p.skip { part.error = "missing or invalid process time" }
+        return
+    }
+    part.matched += 1
+    part.processes.push(Process {
+        row: part.rows, ts: t, host: move host, pid: move pid, ppid: move ppid, image: move image,
+        guid: move guid, parent_guid: move parent_guid, exit
+    })
+}
+
+priv fn scoped(host: str, id: str) -> str {
+    if id.is_empty() { return "" }
+    "${host.len()}:$host$id"
+}
+
+priv fn remove_node(mut forest: Forest, key: str) {
+    if forest.live.remove(key) is .Some(old) {
+        forest.key_bytes -= key.len() + old.guid_key.len()
+        if !old.guid_key.is_empty() { let _ = forest.by_guid.remove(old.guid_key) }
+    }
+}
+
+priv fn tree_line(mut writer: Writer, proc: Process, row: u64, parent: u64, depth: u64, status: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("{\"node\":$row,\"parent\":")
+    if parent == 0 { buf.push_str("null") } else { buf.push_u64(parent) }
+    buf.push_str(",\"depth\":$depth")
+    attr(mut buf, "link", status)
+    attr(mut buf, "host", proc.host)
+    attr(mut buf, "pid", proc.pid)
+    attr(mut buf, "ppid", proc.ppid)
+    attr(mut buf, "image", proc.image)
+    if !proc.guid.is_empty() { attr(mut buf, "guid", proc.guid) }
+    if !proc.parent_guid.is_empty() { attr(mut buf, "parent_guid", proc.parent_guid) }
+    if proc.ts is .Some(ts) { attr(mut buf, "timestamp", iso(ts)) }
+    buf.push_byte('}')
+    emit(mut writer, buf.view_of())?
+}
+
+priv fn process_node(mut f: Forest, mut w: Writer, p: Plan, proc: Process, base: u64) needs { std.sys.Stdio } fails { std.sys.IoError, Problem } {
+    let row = proc.row + base
+    if proc.ts is .Some(ts) {
+        if ts < f.last { fail Problem { message: "out-of-order process time at row $row" } }
+        f.last = ts
+    }
+    let key = scoped(proc.host, proc.pid)
+    let guid = scoped(proc.host, proc.guid)
+    if proc.exit {
+        if !guid.is_empty() && (f.by_guid.get(guid) ?? "") != key { return }
+        if f.live.contains(key) {
+            remove_node(mut f, key)
+            f.exits += 1
+        }
+        return
+    }
+    if f.live.contains(key) {
+        remove_node(mut f, key)
+        f.reused += 1
+    }
+    if !guid.is_empty() && f.by_guid.contains(guid) { fail Problem { message: "conflicting process GUID at row $row" } }
+    let root = proc.parent_guid.is_empty() && (proc.ppid == "0" || proc.ppid.is_empty())
+    let parent_key = if !proc.parent_guid.is_empty() { f.by_guid.get(scoped(proc.host, proc.parent_guid)) ?? "" }
+        else { scoped(proc.host, proc.ppid) }
+    let status = "root"
+    let parent: u64 = 0
+    let parent_index = std.u64.MAX
+    let depth: u64 = 0
+    if !root {
+        if f.live.get_view(parent_key) is .Some(node) {
+            parent = node.row
+            parent_index = node.index
+            depth = node.depth + 1
+            status = if proc.parent_guid.is_empty() { "pid" } else { "guid" }
+        } else {
+            status = "orphan"
+            f.orphans += 1
+        }
+    }
+    if f.live.len() >= p.max_keys || f.key_bytes + key.len() + guid.len() > KEY_BUDGET {
+        fail Problem { message: "live process limit exceeded (--max-keys or 64 MiB key budget)" }
+    }
+    f.key_bytes += key.len() + guid.len()
+    if !guid.is_empty() { f.by_guid.insert(guid.clone(), key.clone()) }
+    let index = std.u64.MAX
+    if w.format == .Tree {
+        if f.outline.nodes.len() < w.limit {
+            index = add_branch(mut f.outline, proc, row, parent, parent_index, status)?
+        }
+    } else {
+        tree_line(mut w, proc, row, parent, depth, status)?
+    }
+    f.live.insert(move key, Node { row, depth, guid_key: move guid, index })
+}

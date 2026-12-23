@@ -1,0 +1,6 @@
+{"timestamp":"2026-03-01T10:00:00Z","host":"lab-1","user":"alex","event":"failure","logsource":{"product":"demo","service":"auth"}}
+{"timestamp":"2026-03-01T10:00:01Z","host":"lab-1","user":"alex","event":"failure","logsource":{"product":"demo","service":"auth"}}
+{"timestamp":"2026-03-01T10:00:02Z","host":"lab-2","user":"alex","event":"success","logsource":{"product":"demo","service":"auth"}}
+{"timestamp":"2026-03-01T10:00:03Z","host":"lab-1","user":"alex","event":"failure","logsource":{"product":"demo","service":"auth"}}
+{"timestamp":"2026-03-01T10:00:04Z","host":"lab-1","user":"alex","event":"success","logsource":{"product":"demo","service":"auth"}}
+{"timestamp":"2026-03-01T11:00:04Z","host":"lab-1","user":"alex","event":"success","logsource":{"product":"demo","service":"auth"}}

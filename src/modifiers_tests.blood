@@ -1,0 +1,44 @@
+namespace bloodlog
+
+priv fn sigma_hit(text: str, event: str) -> bool fails { Problem, std.json.Bad } {
+    let rules: Vec<Rule> = []
+    load_rules(mut rules, "title: Test\nlogsource: {}\ndetection:\n  sel:\n$text\n  condition: sel\n")?
+    rule_matches(std.json.Doc.parse(event)?.root(), rules[0])
+}
+
+test "Sigma Windows dash variants, regex flags and field reference" {
+    let rule = "    Cmd|contains|windash: '-item/one'\n    owner|fieldref: user\n    path|re|i: '^lab'"
+    assert sigma_hit(rule, r#"{"Cmd":"run /item—one","owner":"ALICE","user":"Alice","path":"Labfile"}"#)?
+    assert !sigma_hit(rule, r#"{"Cmd":"run /item—one","user":"Alice","path":"Labfile"}"#)?
+    assert !sigma_hit(rule, r#"{"Cmd":"run /item—one","owner":"bob","user":"Alice","path":"Labfile"}"#)?
+    assert !sigma_hit("    Cmd|contains: '-item/one'", r#"{"Cmd":"run /item—one"}"#)?
+}
+
+test "unbound keywords search decoded values rather than keys" {
+    assert sigma_hit("    - alpha\n    - beta", r#"{"items":[{"x":"Alpha2"}]}"#)?
+    assert !sigma_hit("    - alpha", r#"{"alpha":"unrelated"}"#)?
+    assert sigma_hit("    '|all': [alpha, beta]", r#"{"x":"alpha","y":"BetA"}"#)?
+    assert !sigma_hit("    '|all': [alpha, beta]", r#"{"x":"alpha"}"#)?
+}
+
+test "CIDR handles IPv4 IPv6 and partial masks" {
+    assert in_network(network("10.0.0.0/9")?, "10.127.255.255")
+    assert !in_network(network("10.0.0.0/9")?, "10.128.0.0")
+    assert in_network(network("2001:db8::/32")?, "2001:db8:0:1::1")
+    assert !in_network(network("2001:db8::/32")?, "10.0.0.1")
+    assert in_network(network("0.0.0.0/0")?, "127.0.0.1")
+    assert (try network("10.0.0.1/33")).is_err()
+    assert sigma_hit("    ip|cidr: ['192.0.2.0/24', '2001:db8::/32']", r#"{"ip":"192.0.2.8"}"#)?
+}
+
+test "base64offset matches all three alignments" {
+    for s in ["reports", "xreports", "xyreports"] {
+        let encoded = std.enc.base64_str(s, .Standard)
+        assert sigma_hit("    data|base64offset|contains: reports", "{\"data\":\"$encoded\"}")?
+    }
+    assert !sigma_hit("    data|base64offset|contains: reports", r#"{"data":"invalid"}"#)?
+    assert sigma_hit("    data|base64|contains: reports", r#"{"data":"xcmVwb3J0cw=="}"#)?
+    assert sigma_hit("    data|wide|base64offset|contains: 'Демо 📝'", r#"{"data":"FAQ1BDwEPgQgAD3Y3dw="}"#)?
+    assert !sigma_hit("    data|wide|base64offset|contains: narrow", r#"{"data":"bmFycm93"}"#)?
+    assert sigma_hit("    data|wide|base64|contains: narrow", r#"{"data":"bgBhAHIAcgBvAHcA"}"#)?
+}

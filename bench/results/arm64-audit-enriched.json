@@ -1,0 +1,112 @@
+{
+  "format": "ENRICHED",
+  "exec": {
+    "system": "Linux",
+    "kernel": "6.8.0-117-generic",
+    "machine": "aarch64",
+    "trace_sha256": "2357c3c8c3185502ade33e94362526879853a0bba4805fedaaa4cf911910e3cc",
+    "input_bytes": 4741,
+    "record_types": {
+      "SYSCALL": 4,
+      "EXECVE": 3,
+      "CWD": 4,
+      "PATH": 7,
+      "PROCTITLE": 4
+    },
+    "logical_events": 4,
+    "end_reasons": {
+      "eof": 4
+    },
+    "calls": {
+      "221": 3,
+      "281": 1
+    },
+    "failed": 1,
+    "decoded_argv_verified": true,
+    "tree_nodes": 3,
+    "tree_links": 2
+  },
+  "split": {
+    "encoded": {
+      "trace_sha256": "5b756d8ea806c2ec1a35e0d84c8352c5548c3a389c99a8939c49d7486d17f2e9",
+      "input_bytes": 93147,
+      "input_records": 39,
+      "logical_events": 5,
+      "verified_arguments_bytes": [
+        [
+          4,
+          10111,
+          4
+        ],
+        [
+          4,
+          11448,
+          4
+        ],
+        [
+          4,
+          10800,
+          4
+        ],
+        [
+          4,
+          10400,
+          4
+        ]
+      ]
+    },
+    "quoted": {
+      "trace_sha256": "282ecbbf74e802f7944be76a10e99c7b100a1830ef2eae1fe057c465e297015a",
+      "input_bytes": 25413,
+      "input_records": 20,
+      "logical_events": 3,
+      "verified_arguments_bytes": [
+        [
+          4,
+          7200,
+          3800,
+          4
+        ],
+        [
+          4,
+          6201,
+          3800,
+          4
+        ]
+      ]
+    }
+  },
+  "arguments": {
+    "trace_sha256": "e4d56bc551ed0685744b8f147210e0af91cad354e6929a0dbd6cba40ce93589f",
+    "input_bytes": 2726,
+    "input_records": 12,
+    "logical_events": 2,
+    "verified_arguments_bytes": [
+      [
+        4,
+        3,
+        1,
+        4,
+        3,
+        5,
+        0,
+        12
+      ]
+    ],
+    "enriched_fields": {
+      "ARCH": 2,
+      "SYSCALL": 2,
+      "UID": 2,
+      "OUID": 4
+    },
+    "raw_preserved": true
+  },
+  "physical_records": 93,
+  "assembled_events": 14,
+  "argv_verified": true,
+  "every_raw_line_and_position_verified": true,
+  "jobs": [
+    1,
+    3
+  ]
+}

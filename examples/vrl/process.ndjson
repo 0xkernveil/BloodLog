@@ -1,0 +1,4 @@
+{"time":"2026-03-01T10:00:00Z","computer":"LAB-1","message":"{\"event_id\":\"1\",\"pid\":\"20\",\"ppid\":\"0\",\"image\":\"C:\\\\Lab\\\\console.exe\",\"user\":\"alex\"}"}
+{"time":"2026-03-01T10:00:01Z","computer":"LAB-1","message":"{\"event_id\":\"1\",\"pid\":\"25\",\"ppid\":\"20\",\"image\":\"C:\\\\Lab\\\\worker.exe\",\"user\":\"alex\"}"}
+{"time":"2026-03-01T10:00:02Z","computer":"LAB-2","message":"{\"event_id\":\"1\",\"pid\":\"25\",\"ppid\":\"20\",\"image\":\"C:\\\\Lab\\\\report.exe\",\"user\":\"SYSTEM\",\"cmd\":\"report.exe --json --export\"}"}
+{"time":"2026-03-01T10:00:03Z","computer":"LAB-1","message":"{\"event_id\":\"1\",\"pid\":\"41\",\"ppid\":\"25\",\"image\":\"C:\\\\Lab\\\\report.exe\",\"user\":\"alex\",\"cmd\":\"report.exe --json --export\"}"}

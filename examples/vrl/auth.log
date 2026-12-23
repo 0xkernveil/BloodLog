@@ -1,0 +1,6 @@
+time=2026-03-01T10:00:00Z node=LAB-1 login=Alex result=DENIED
+time=2026-03-01T10:00:01Z node=lab-1 login=ALEX result=denied
+time=2026-03-01T10:00:02Z node=LAB-2 login=Alex result=GRANTED
+time=2026-03-01T10:00:03Z node=lab-1 login=alex result=denied
+time=2026-03-01T10:00:04Z node=lab-1 login=Alex result=granted
+time=2026-03-01T11:00:04Z node=lab-1 login=alex result=granted

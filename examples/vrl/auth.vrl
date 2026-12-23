@@ -1,0 +1,13 @@
+# Normalize the sample logfmt stream into the demo authentication schema.
+fields = parse_logfmt!(.message)
+result = downcase!(fields.result)
+assert!(includes(["denied", "granted"], result))
+event = if result == "denied" { "failure" } else { "success" }
+
+. = {
+    "timestamp": parse_timestamp!(fields.time, format: "%+"),
+    "host": downcase!(fields.node),
+    "user": downcase!(fields.login),
+    "event": event,
+    "logsource": {"product": "demo", "service": "auth"}
+}

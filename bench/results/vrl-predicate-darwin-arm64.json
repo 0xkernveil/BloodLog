@@ -1,0 +1,76 @@
+{
+  "system": "Darwin",
+  "machine": "arm64",
+  "bloodlog_sha256": "9c71a452bd71c9b04371f729004ee66ac6bd38269d1e7531a9c65691885b9f0f",
+  "plugin_sha256": "7c2cb937a60d7f5e4211b79bb561d2d16ea3e263c75acdd9827def6992c6cd71",
+  "program": ".code == \"405\" && exists(.name)\n",
+  "rows": 1000000,
+  "matches": 99010,
+  "bytes": 47185914,
+  "input_sha256": "a616c53edcbebc49b8df31a645b744624735a3584197a7ebce0489cf30d41ad8",
+  "order_seed": 4901,
+  "warmups": 1,
+  "runs": 7,
+  "measurements": [
+    {
+      "mode": "auto",
+      "threads": 1,
+      "samples_ms": [
+        120.8385,
+        119.1461,
+        117.9919,
+        119.5327,
+        120.6876,
+        119.8854,
+        119.9021
+      ],
+      "median_ms": 119.8854,
+      "mib_per_second": 375.36
+    },
+    {
+      "mode": "runtime",
+      "threads": 1,
+      "samples_ms": [
+        436.726,
+        436.2896,
+        435.7619,
+        428.251,
+        429.1867,
+        435.0808,
+        432.5341
+      ],
+      "median_ms": 435.0808,
+      "mib_per_second": 103.43
+    },
+    {
+      "mode": "auto",
+      "threads": 4,
+      "samples_ms": [
+        38.513,
+        37.8728,
+        38.0583,
+        38.0404,
+        38.0887,
+        37.664,
+        38.3437
+      ],
+      "median_ms": 38.0583,
+      "mib_per_second": 1182.4
+    },
+    {
+      "mode": "runtime",
+      "threads": 4,
+      "samples_ms": [
+        180.2738,
+        177.3546,
+        167.5238,
+        186.7741,
+        170.0268,
+        160.4655,
+        178.1875
+      ],
+      "median_ms": 177.3546,
+      "mib_per_second": 253.73
+    }
+  ]
+}

@@ -1,0 +1,4 @@
+{"timestamp":"2026-03-01T10:00:00Z","host":"lab-1","EventID":1,"ProcessId":20,"ParentProcessId":0,"Image":"C:\\Lab\\console.exe","User":"alex","logsource":{"product":"windows","category":"process_creation"}}
+{"timestamp":"2026-03-01T10:00:01Z","host":"lab-1","EventID":1,"ProcessId":25,"ParentProcessId":20,"Image":"C:\\Lab\\worker.exe","User":"alex","logsource":{"product":"windows","category":"process_creation"}}
+{"timestamp":"2026-03-01T10:00:02Z","host":"lab-2","EventID":1,"ProcessId":25,"ParentProcessId":20,"Image":"C:\\Lab\\report.exe","CommandLine":"report.exe --json --export","User":"SYSTEM","logsource":{"product":"windows","category":"process_creation"}}
+{"timestamp":"2026-03-01T10:00:03Z","host":"lab-1","EventID":1,"ProcessId":41,"ParentProcessId":25,"Image":"C:\\Lab\\report.exe","CommandLine":"report.exe --json --export","User":"alex","logsource":{"product":"windows","category":"process_creation"}}
