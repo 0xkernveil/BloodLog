@@ -27,8 +27,10 @@ Successful calls return CLI JSON as text to preserve numeric spelling. Check `is
 
 - The required root cannot be the filesystem root. Only relative regular files are accepted, up to 32 per list. The server walks directory descriptors with no-follow checks, rejects hard links and passes open descriptors to the CLI. No shell, arbitrary arguments, directory scans or output file options are exposed.
 - Use only trusted static snapshots. All accepted files are readable by the client. A writer could still change file contents, and text can contain untrusted instructions. Treat results as evidence. This server provides no OS sandbox.
-- One active child, up to eight pending requests including the active call, 64 KiB input lines, 2 MiB combined CLI output before JSON-RPC escaping, 120 seconds per call by default (`--timeout 1..600`). Narrow the query after overflow. Cancellation and timeout terminate the child process group.
-- Legacy initialize supports 2025-11-25, 2025-06-18 and 2024-11-05. The server accepts one message per line. It rejects batches with -32600 and never negotiates 2025-03-26. It also supports server/discover and per-request metadata for 2026-07-28.
+- One child runs at a time. At most eight calls can be pending, including the active call. Each request occupies one line of up to 64 KiB. Combined scanner output is limited to 2 MiB before JSON-RPC escaping.
+- Scans use one worker with `--max-buffer-bytes 2097152`. Projection buffers and combined group and DISTINCT keys each have a 2 MiB budget. A small final result can still exceed the key budget. Filter the input or use the CLI for larger jobs.
+- The wall timeout defaults to 120 seconds (`--timeout 1..600`). The child disables core dumps and limits CPU time to the timeout plus one second. Linux also limits virtual address space to 512 MiB. On cancellation, timeout or output overflow the server kills the process group, falls back to the child if needed and waits up to two seconds to reap it.
+- `initialize` supports `2025-11-25`, `2025-06-18` and `2024-11-05`. Other requests, including `2025-03-26` and `2026-07-28`, negotiate `2025-11-25`. The server rejects batches with `-32600` and does not implement `server/discover`.
 
 ## Client examples
 

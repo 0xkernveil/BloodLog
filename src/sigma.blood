@@ -354,8 +354,8 @@ priv fn record_hit(mut part: Partial, p: Plan, row: std.json.DocNode, raw: [u8],
         part.matched += 1
         found = true
         if part.hits.len() < p.limit {
-            if p.columns.is_empty() { part.data.push_bytes(raw) }
-            else { project(mut part.data, row, p.columns) }
+            buffer_event(mut part, p, row, raw, false)
+            if !part.error.is_empty() { return }
         }
     }
     part.detections += 1

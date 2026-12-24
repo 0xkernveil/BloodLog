@@ -3,7 +3,7 @@ namespace bloodlog
 test "field paths prefer exact keys and preserve wire types" {
     let doc = std.json.Doc.parse(r#"{"a.b":"literal","a":{"b":1,"c":[{"x":true}]},"n":18446744073709551615}"#)?
     let out = std.bytes.Bytes.new()
-    project(mut out, doc.root(), field_list("a.b, a.c.0.x, n, missing")?)
+    assert project(mut out, doc.root(), field_list("a.b, a.c.0.x, n, missing")?, MAX_RECORD)
     assert out.to_str()? == r#"{"a.b":"literal","a.c.0.x":true,"n":18446744073709551615,"missing":null}"#
 }
 
@@ -11,4 +11,23 @@ test "text lookup decodes JSON escapes" {
     let doc = std.json.Doc.parse(r#"{"s":"\u00C9\n"}"#)?
     let .Some(s) = text_field(doc.root(), field("s")?) else { assert false; return }
     assert s == "É\n"
+}
+
+test "projection and canonical keys account for escaped names and exact byte limits" {
+    let doc = std.json.Doc.parse(r#"{"x":{"z":[9007199254740993.0],"a":"\u0000"},"a\"":2}"#)?
+    let keys = field_list("a\"")?
+    let out = std.bytes.Bytes.new()
+    assert project(mut out, doc.root(), keys, 9)
+    assert out.to_str()? == r#"{"a\"":2}"#
+    out.clear()
+    assert !project(mut out, doc.root(), keys, 8)
+    assert out.len() <= 8
+    let expected = r#"{"a":"\u0000","z":[9007199254740993.0]}"#
+    let .Some(v) = doc.root().get("x") else { assert false; return }
+    for cap in 0..=expected.len() {
+        out.clear()
+        assert canonical_value(mut out, v, cap) == (cap == expected.len())
+        assert out.len() <= cap
+    }
+    assert out.to_str()? == expected
 }

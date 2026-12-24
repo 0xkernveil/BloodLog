@@ -3,7 +3,7 @@
 # Transport adapted from BloodTriage (MIT, copyright 2026 0xkernveil).
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 import json
 import os
 from pathlib import Path
@@ -17,9 +17,7 @@ import time
 
 HERE = Path(__file__).resolve().parent
 SERVER = {"name": "bloodlog", "version": "0.3.0"}
-MODERN = "2026-07-28"
-LEGACY = ("2025-11-25", "2025-06-18", "2024-11-05")
-META = "io.modelcontextprotocol/"
+VERSIONS = ("2025-11-25", "2025-06-18", "2024-11-05")
 MAX_LINE = 65536
 MAX_OUTPUT = 2 * 1024 * 1024
 MAX_PENDING = 8
@@ -118,7 +116,8 @@ def command(config, name, args, stack):
             if len(kinds) != 1:
                 raise ToolError("Supply one input format per call")
             kind = kinds.pop()
-        cmd.extend(["--format", "json", "--input", kind])
+        cmd.extend(["--format", "json", "--input", kind, "--threads", "1",
+                    "--max-buffer-bytes", str(MAX_OUTPUT)])
         for option in ("where", "select", "group_by", "bucket", "time"):
             if option in args:
                 cmd.extend(["--" + option.replace("_", "-"), args[option]])
@@ -128,18 +127,27 @@ def command(config, name, args, stack):
 
 
 def terminate(proc):
+    # The group may disappear or become inaccessible as the child exits.
+    # Never replace the output, cancellation or deadline error with a cleanup error.
     try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    proc.wait()
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            with suppress(OSError):
+                if proc.poll() is None:
+                    proc.kill()
+    finally:
+        with suppress(OSError, subprocess.TimeoutExpired):
+            proc.wait(timeout=2)
 
 
 def run_cli(cmd, fds, timeout, cancelled):
     if cancelled.is_set():
         raise ToolError("Cancelled")
     deadline = time.monotonic() + timeout
-    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    # A preexec_fn would be unsafe in the threaded server.
+    limited = [sys.executable, "-I", "-S", HERE / "limit_exec.py", str(timeout), *cmd]
+    proc = subprocess.Popen(limited, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, pass_fds=fds, env={"LC_ALL": "C"},
                             start_new_session=True)
     data = bytearray()
@@ -161,9 +169,13 @@ def run_cli(cmd, fds, timeout, cancelled):
                 if len(data) > MAX_OUTPUT:
                     raise ToolError("Report exceeds 2 MiB. Narrow the selection.")
         status = proc.wait(timeout=max(0.01, deadline - time.monotonic()))
-    finally:
-        if proc.poll() is None:
-            terminate(proc)
+    except BaseException:
+        terminate(proc)
+        raise
+    if status and data.rstrip().endswith(b"--max-buffer-bytes)"):
+        if b"event output exceeds" in data:
+            raise ToolError("Report exceeds 2 MiB. Narrow the selection.")
+        raise ToolError("Group or DISTINCT limit exceeded. Reduce the key count or size (2 MiB budget).")
     return status, data.decode("utf-8", errors="replace").strip()
 
 
@@ -188,7 +200,7 @@ class Server:
     def __init__(self, config, pool):
         self.config = config
         self.pool = pool
-        self.legacy = None
+        self.initialized = False
         self.pending = {}
         self.idle = threading.Event()
         self.idle.set()
@@ -202,12 +214,7 @@ class Server:
     def error(self, ident, code, message, **extra):
         self.send(ident, error={"code": code, "message": message, **extra})
 
-    def result(self, ident, version, result):
-        if version == MODERN:
-            result = {**result, "resultType": "complete", "_meta": {META + "serverInfo": SERVER}}
-        self.send(ident, result=result)
-
-    def call(self, ident, version, name, args, cancelled):
+    def call(self, ident, name, args, cancelled):
         try:
             with ExitStack() as stack:
                 cmd, fds = command(self.config, name, args, stack)
@@ -221,7 +228,7 @@ class Server:
             if not self.pending:
                 self.idle.set()
             if not cancelled.is_set():
-                self.result(ident, version, response)
+                self.send(ident, result=response)
 
     def handle(self, request):
         if (not isinstance(request, dict) or request.get("jsonrpc") != "2.0" or
@@ -246,25 +253,15 @@ class Server:
             return self.error(ident, -32602, "Invalid params")
         if method == "initialize":
             version = params.get("protocolVersion")
-            self.legacy = version if version in LEGACY else LEGACY[0]
-            return self.result(ident, self.legacy, {"protocolVersion": self.legacy, "serverInfo": SERVER,
-                                                   "capabilities": CAPABILITIES})
-        meta = params.get("_meta", {})
-        if META + "protocolVersion" in meta or method == "server/discover" or not self.legacy:
-            version = meta.get(META + "protocolVersion")
-            if not isinstance(version, str) or not isinstance(meta.get(META + "clientCapabilities"), dict):
-                return self.error(ident, -32602, "Supply MCP request metadata or initialize a legacy session")
-            if version != MODERN:
-                return self.error(ident, -32022, "Unsupported protocol version",
-                                  data={"supported": [MODERN, *LEGACY], "requested": version})
-        else:
-            version = self.legacy
-        if method == "server/discover":
-            return self.result(ident, version, {"supportedVersions": [MODERN, *LEGACY], "capabilities": CAPABILITIES})
+            self.initialized = True
+            return self.send(ident, result={"protocolVersion": version if version in VERSIONS else VERSIONS[0],
+                                            "serverInfo": SERVER, "capabilities": CAPABILITIES})
+        if not self.initialized:
+            return self.error(ident, -32600, "Initialize the session first")
         if method == "ping":
-            return self.result(ident, version, {})
+            return self.send(ident, result={})
         if method == "tools/list":
-            return self.result(ident, version, {"tools": TOOLS})
+            return self.send(ident, result={"tools": TOOLS})
         if method != "tools/call":
             return self.error(ident, -32601, "Method not found")
         name = params.get("name")
@@ -272,12 +269,12 @@ class Server:
             return self.error(ident, -32602, "Unknown tool")
         with self.lock:
             if len(self.pending) >= MAX_PENDING:
-                return self.result(ident, version, {"isError": True, "content": [
+                return self.send(ident, result={"isError": True, "content": [
                     {"type": "text", "text": "Queue full. Try again after a scan finishes."}]})
             cancelled = threading.Event()
             self.idle.clear()
             self.pending[ident] = cancelled
-            self.pool.submit(self.call, ident, version, name, params.get("arguments", {}), cancelled)
+            self.pool.submit(self.call, ident, name, params.get("arguments", {}), cancelled)
 
     def serve(self, source):
         while line := source.readline(MAX_LINE + 1):

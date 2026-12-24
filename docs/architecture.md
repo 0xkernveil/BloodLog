@@ -52,7 +52,8 @@ The [package API](embedding.md) shares reduction and matching with the CLI. Time
 | Text record or JSON object | 8 MiB. CSV checks both input and decoded size |
 | Partitions | `-j 1..32`, default 4. EVTX also bounds parallel decoding |
 | Groups, timeline keys, live processes and active window keys | `--max-keys` defaults to 100,000, maximum 10,000,000 |
-| Group and DISTINCT keys | 64 MiB combined encoded keys per partition and reducer. `--max-distinct` defaults to 100,000 pairs, maximum 10,000,000. Process and window state have separate budgets |
+| Event output | 8 MiB per projected record. Projected data per partition is capped at 8 MiB plus one byte for a final newline. Unprojected event buffers allow 64 MiB per partition |
+| Group and DISTINCT keys | 8 MiB per key or group/value pair, 64 MiB combined encoded keys per partition and reducer. `--max-distinct` defaults to 100,000 pairs, maximum 10,000,000. Process and window state have separate budgets |
 | Reorder heap | `--max-reorder` defaults to 100,000, maximum 1,000,000 and 64 MiB |
 | Audit events | `--audit-max-pending` defaults to 4,096, maximum 100,000 and 64 MiB |
 | Window observations | `--max-pending` defaults to 1,000,000, maximum 10,000,000 |
@@ -61,6 +62,8 @@ The [package API](embedding.md) shares reduction and matching with the CLI. Time
 | VRL | 4 MiB per program, 8 MiB per serialized result, 64 MiB output buffer |
 | Sigma hits | Up to 262,144 retained hits per partition. `--limit` also constrains output |
 | Decoders | EVTX targets 1 MiB or one record up to 8 MiB. Arrow memory belongs to its separate process |
+
+`--max-buffer-bytes N` (1 to 67,108,864) lowers the event buffer limit per partition and the combined key limit separately for each partition and the reducer. Encoding checks escaped strings, separators, numeric tokens and closing delimiters against the available space. The CLI can stream multiple partitions. MCP uses a single worker, sets both budgets to 2 MiB and separately caps the complete response from the scanner at 2 MiB.
 
 Limits fail the query explicitly. Key budgets measure encoded payloads. Allocator overhead, indexes, parallel copies, output buffers and sort space also contribute to RSS.
 

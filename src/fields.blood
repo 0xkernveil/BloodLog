@@ -45,18 +45,101 @@ priv fn as_text(value: std.json.DocNode) -> str {
     std.text.from_utf8_slice(value.raw_bytes()) ?? ""
 }
 
-priv fn project(mut into: std.bytes.Bytes, row: std.json.DocNode, keys: Vec<Field>) {
-    into.push_byte('{')
+// Reserve closing punctuation before writing any field. Projections keep
+// original token bytes. Only keys need recursive canonicalization.
+priv fn append_fields(mut into: std.bytes.Bytes, row: std.json.DocNode, keys: Vec<Field>,
+    cap: u64, canonical: bool, has_prefix: bool) -> bool {
+    if into.len() >= cap { return false }
+    let end = cap - 1
     for i in 0..keys.len() {
-        if i > 0 { into.push_byte(',') }
+        let comma = i > 0 || has_prefix
+        let needed = std.json.str_encoded_len(keys[i].name) + (if comma { 2 } else { 1 })
+        if into.len() + needed > end { return false }
+        if comma { into.push_byte(',') }
         std.json.push_str(mut into, keys[i].name)
         into.push_byte(':')
-        let found = lookup(row, keys[i]) { v => into.push_bytes(v.raw_bytes()) }
-        if found.is_none() {
-            into.push_str("null")
+        let found = lookup(row, keys[i]) { v =>
+            if canonical { return canonical_value(mut into, v, end) }
+            append_token(mut into, v.raw_bytes(), end)
         }
+        if found is .Some(ok) {
+            if !ok { return false }
+        } else if !append_token(mut into, "null", end) { return false }
     }
     into.push_byte('}')
+    true
+}
+
+priv fn append_token(mut into: std.bytes.Bytes, token: [u8], cap: u64) -> bool {
+    if into.len() + token.len() > cap { return false }
+    into.push_bytes(token)
+    true
+}
+
+priv fn project(mut into: std.bytes.Bytes, row: std.json.DocNode, keys: Vec<Field>, cap: u64) -> bool {
+    let end = std.num.min(cap, into.len() + MAX_RECORD)
+    if into.len() >= end { return false }
+    into.push_byte('{')
+    append_fields(mut into, row, keys, end, false, false)
+}
+
+priv struct Member {
+    priv name: str
+    priv lo: u64
+    priv hi: u64
+}
+
+// Doc bounds recursion to 128 levels. Sort decoded keys, preserving the
+// last occurrence of a duplicate like DocNode.get. Value spans avoid
+// repeated linear field lookups and never pass numbers through f64.
+priv fn canonical_value(mut into: std.bytes.Bytes, v: std.json.DocNode, cap: u64) -> bool {
+    if v.as_str_bytes() is .Some(decoded) {
+        if into.len() + std.json.bytes_encoded_len(decoded) > cap { return false }
+        std.json.push_str_bytes(mut into, decoded)
+        return true
+    }
+    if !v.is_object() && !v.is_array() { return append_token(mut into, v.raw_bytes(), cap) }
+    if into.len() + 2 > cap { return false }
+    if v.is_array() {
+        into.push_byte('[')
+        let items = v.elems()
+        let first = true
+        while items.next(v) is .Some(item) {
+            if !first && !append_token(mut into, ",", cap - 1) { return false }
+            first = false
+            if !canonical_value(mut into, item, cap - 1) { return false }
+        }
+        into.push_byte(']')
+        return true
+    }
+    let members: Vec<Member> = []
+    let values = std.bytes.Bytes.new()
+    let remaining = cap - into.len() - 2
+    let fields = v.fields()
+    while fields.next(v) is .Some(f) {
+        let overhead = std.json.bytes_encoded_len(f.key()) + (if members.is_empty() { 1 } else { 2 })
+        if overhead + values.len() > remaining { return false }
+        remaining -= overhead
+        let lo = values.len()
+        if !canonical_value(mut values, f.value, remaining) { return false }
+        members.push(Member { name: f.key_str(), lo, hi: values.len() })
+    }
+    members.sort_by { a, b =>
+        if a.name != b.name { std.text.cmp(a.name, b.name) }
+        else if a.lo == b.lo { .Equal } else if a.lo < b.lo { .Less } else { .Greater }
+    }
+    into.push_byte('{')
+    let first = true
+    for i in 0..members.len() {
+        if i + 1 < members.len() && members[i].name == members[i + 1].name { continue }
+        if !first { into.push_byte(',') }
+        first = false
+        std.json.push_str(mut into, members[i].name)
+        into.push_byte(':')
+        into.push_bytes(values.view_of()[members[i].lo..members[i].hi])
+    }
+    into.push_byte('}')
+    true
 }
 
 priv fn field_list(names: str) -> Vec<Field> fails { Problem } {

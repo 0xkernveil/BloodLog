@@ -66,6 +66,64 @@ class Queries(unittest.TestCase):
         for opts in [[], ["--bucket", "2m"], ["--bucket", "1m", "--top", "2"]]:
             run_cli("timeline", *opts, expect=2)
 
+    def test_nested_keys_preserve_numeric_tokens_and_canonicalize_objects(self):
+        for left, right in [("9007199254740992.0", "9007199254740993.0"),
+                            ("18446744073709551614", "18446744073709551615"),
+                            ("-9223372036854775808", "-9223372036854775807"),
+                            ("1.0", "1.00")]:
+            for template in ('[N]', '{"key":{"n":N,"s":"a"}}', '[{"n":N,"s":"a"}]'):
+                with self.subTest(template=template, left=left):
+                    a, b = [template.replace("N", n) for n in (left, right)]
+                    reordered = a.replace('"n":' + left + ',"s":"a"', r'"\u0073":"\u0061","n":' + left)
+                    data = "\n".join('{"ts":0,"x":' + v + '}' for v in (a, b, reordered))
+                    self.assertEqual(events("query", "select count(distinct x) from logs", data=data),
+                                     [{"count_distinct": 2}])
+                    result = run_cli("timeline", "--bucket", "1m", "--group-by", "x", "-f", "json", data=data)
+                    self.assertIn(a.encode(), result.stdout)
+                    self.assertIn(b.encode(), result.stdout)
+                    groups = json.loads(result.stdout, parse_float=str, parse_int=str)[0]["groups"]
+                    self.assertEqual({json.dumps(g["group"]["x"], sort_keys=True): g["count"] for g in groups},
+                                     {json.dumps(json.loads(v, parse_float=str, parse_int=str), sort_keys=True): n
+                                      for v, n in [(a, "2"), (b, "1")]})
+
+    def test_expansion_budgets_and_child_peak_rss(self):
+        # A fresh interpreter reports only this scanner's peak, even when
+        # previous tests have run memory-intensive readers or compilers.
+        measure = """
+import resource, subprocess, sys
+p = subprocess.run(sys.argv[1:], stdout=subprocess.DEVNULL, timeout=5)
+rss = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+print(rss if sys.platform == 'darwin' else rss * 1024)
+sys.exit(p.returncode)
+"""
+        small = self.root / "empty.ndjson"
+        small.write_bytes(b"{}\n" * 15000)
+        big = self.root / "array.ndjson"
+        big.write_text('{"ts":0,"x":["' + "a" * 1441792 + '"]}\n')
+        paths = ",".join("x." + "0" * n for n in range(1, 65))
+        for args, path, diagnostic in [
+                (["scan", "--select", "a" * 4096], small, b"event output"),
+                (["scan", "--select", paths], big, b"event output"),
+                (["count", "--group-by", paths], big, b"group limit"),
+                (["query", "select x.0,count(distinct x.00) from logs group by x.0"], big, b"distinct limit")]:
+            with self.subTest(command=args[0], size=path.stat().st_size):
+                result = subprocess.run([sys.executable, "-I", "-c", measure, ROOT / "build/bloodlog",
+                                         *args, "-j", "1", "--max-buffer-bytes", "2097152", path],
+                                        capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 2, result.stderr[:300])
+                self.assertIn(diagnostic, result.stderr)
+                self.assertLess(int(result.stdout), 64 * 1024 * 1024)
+        self.assertIn(b"group limit", run_cli("count", "--group-by", paths, big, expect=2).stderr)
+        self.assertIn(b"event output", run_cli("scan", "-j", "1", "-s", "a" * 4096, small, expect=2).stderr)
+
+    def test_buffer_boundaries(self):
+        data = '{"a":"x"}\n'
+        self.assertEqual(run_cli("scan", "-s", "a", "--max-buffer-bytes", 10, data=data).stdout, data.encode())
+        run_cli("scan", "-s", "a", "--max-buffer-bytes", 9, data=data, expect=2)
+        q = "select count(distinct a) from logs"
+        self.assertEqual(events("query", q, "--max-buffer-bytes", 3, data=data * 2), [{"count_distinct": 1}])
+        run_cli("query", q, "--max-buffer-bytes", 2, data=data, expect=2)
+
     def test_distinct_exact_sqlite_parity_across_files(self):
         import sqlite3
         query = "SELECT host, count(*), count(DISTINCT user) FROM logs WHERE x=1 GROUP BY host ORDER BY count(*) DESC"

@@ -51,6 +51,6 @@ test "time buckets floor dates before and after the epoch and enforce a key budg
 {"host":"a","ts":"1970-01-01T01:00:40+01:00"}"#, plan)
     assert part.groups.len() == 2 && part.rows == 3
     let used = KEY_BUDGET
-    assert !add_group(mut part.groups, mut used, "other", 1, 20)
+    assert !add_group(mut part.groups, mut used, "other", 1, plan)
     assert (try options(["--bucket", "5m", "--group-by", "bucket"])).is_err()
 }

@@ -53,6 +53,7 @@ priv const HELP: str = r#"BloodLog · stream and investigate local event logs
   -o, --output FILE       create on success only, refuse to overwrite
   -f, --format TYPE       ndjson (default), json, html
       --max-distinct N    total distinct group/value pairs, default 100000
+      --max-buffer-bytes N  lower partition and aggregate key budgets (max 64 MiB)
       --max-keys N        fail on excess keys, default 100000
       --skip-invalid      skip malformed line records and VRL row errors, report totals
       --stats             emit JSON counters on stderr

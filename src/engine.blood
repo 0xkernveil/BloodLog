@@ -5,7 +5,7 @@ namespace bloodlog
 priv const BATCH: u64 = 1048576
 priv const MAX_RECORD: u64 = 8388608
 priv const KEY_BUDGET: u64 = 67108864
-priv const GROUP_LIMIT: str = "group limit exceeded (--max-keys or 64 MiB key budget)"
+priv const GROUP_LIMIT: str = "group limit exceeded (--max-keys, 8 MiB key or --max-buffer-bytes)"
 
 @derive(Copy)
 priv struct Span {
@@ -77,40 +77,36 @@ priv fn split_batch(bytes: [u8], jobs: u64) -> Vec<Span> {
     parts
 }
 
-priv fn add_group(mut groups: Map<str, u64>, mut key_bytes: u64, key: str, amount: u64, cap: u64) -> bool {
+priv fn add_group(mut groups: Map<str, u64>, mut key_bytes: u64, key: str, amount: u64, p: Plan) -> bool {
     let old = groups.get(key) ?? 0
     if old == 0 {
-        if groups.len() >= cap || key_bytes + key.len() > KEY_BUDGET { return false }
+        if groups.len() >= p.max_keys || key_bytes + key.len() > p.max_buffer { return false }
         key_bytes += key.len()
     }
     groups.insert_str_view(key, old + amount)
     true
 }
 
-priv fn make_key(row: std.json.DocNode, fields: Vec<Field>, interval: Option<i64>) -> str {
+priv fn make_key(row: std.json.DocNode, p: Plan, interval: Option<i64>) -> Option<str> {
+    let cap = std.num.min(p.max_buffer, MAX_RECORD)
     let key = std.bytes.Bytes.new()
-    key.push_byte('{')
-    if interval is .Some(start) {
-        key.push_str("\"bucket\":")
-        std.json.push_str(mut key, iso(start))
+    if p.timeline && !append_token(mut key, iso(interval ?? 0), cap) { return .None }
+    if !append_token(mut key, "{", cap) { return .None }
+    if !p.timeline && interval is .Some(start) {
+        let stamp = iso(start)
+        if !append_token(mut key, "\"bucket\":\"$stamp\"", cap) { return .None }
     }
-    for i in 0..fields.len() {
-        if i > 0 || interval.is_some() { key.push_byte(',') }
-        std.json.push_str(mut key, fields[i].name)
-        key.push_byte(':')
-        let found = lookup(row, fields[i]) { v =>
-            if v.as_str_bytes() is .Some(decoded) {
-                std.json.push_str_bytes(mut key, decoded)
-            } else if v.is_object() || v.is_array() {
-                key.push_str(v.to_value().encode())
-            } else {
-                key.push_bytes(v.raw_bytes())
-            }
-        }
-        if found.is_none() { key.push_str("null") }
-    }
-    key.push_byte('}')
-    key.to_str() ?? ""
+    if !append_fields(mut key, row, p.groups, cap, true, !p.timeline && interval.is_some()) { return .None }
+    .Some(key.to_str() ?? return .None)
+}
+
+priv fn buffer_event(mut part: Partial, p: Plan, row: std.json.DocNode, raw: [u8], newline: bool) {
+    let cap = if p.columns.is_empty() { p.max_buffer } else { std.num.min(p.max_buffer, MAX_RECORD + 1) }
+    let end = if newline { cap - 1 } else { cap }
+    let ok = if p.columns.is_empty() { append_token(mut part.data, raw, end) }
+        else { project(mut part.data, row, p.columns, end) }
+    if !ok { part.error = "event output exceeds projection or partition byte limit (--max-buffer-bytes)"; return }
+    if newline { part.data.push_byte('\n') }
 }
 
 priv fn collect_row(mut part: Partial, plan: Plan, row: std.json.DocNode, raw: [u8], mut worker: Worker) {
@@ -135,20 +131,14 @@ priv fn collect_row(mut part: Partial, plan: Plan, row: std.json.DocNode, raw: [
         return
     }
     if plan.action == .Group {
-        let key = if plan.timeline { "${iso(interval ?? 0)}${make_key(row, plan.groups, .None)}" }
-            else { make_key(row, plan.groups, interval) }
-        if !add_group(mut part.groups, mut part.key_bytes, key, 1, plan.max_keys) { part.error = GROUP_LIMIT; return }
+        let .Some(key) = make_key(row, plan, interval) else { part.error = GROUP_LIMIT; return }
+        if !add_group(mut part.groups, mut part.key_bytes, key, 1, plan) { part.error = GROUP_LIMIT; return }
         if plan.sql_distinct is .Some(k) { collect_distinct(mut part, plan, row, key, k) }
         return
     }
     if part.matched > plan.limit { return }
     if plan.provenance { part.positions.push(Position { row: part.rows, record: part.lines }) }
-    if plan.columns.is_empty() {
-        part.data.push_bytes(raw)
-    } else {
-        project(mut part.data, row, plan.columns)
-    }
-    part.data.push_byte('\n')
+    buffer_event(mut part, plan, row, raw, true)
 }
 
 priv fn scan_part(bytes: [u8], plan: Plan) -> Partial {
@@ -232,7 +222,7 @@ priv fn merge_part(mut state: Reducer, plan: Plan, part: Partial, name: str, off
     state.vrl.rule_aborts += part.vrl.rule_aborts
     for key in part.groups.keys_view() {
         let amount = part.groups.get(key) ?? 0
-        if !add_group(mut state.groups, mut state.key_bytes, key, amount, plan.max_keys) {
+        if !add_group(mut state.groups, mut state.key_bytes, key, amount, plan) {
             fail Problem { message: GROUP_LIMIT }
         }
     }

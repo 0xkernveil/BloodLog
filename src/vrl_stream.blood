@@ -1,7 +1,5 @@
 namespace bloodlog
 
-priv const VRL_PARTITION_OUTPUT: u64 = 67108864
-
 @derive(Copy)
 priv struct VrlStats {
     priv input: u64 = 0
@@ -98,6 +96,5 @@ priv fn scan_partition(bytes: [u8], plan: Plan, kind: Input) -> Partial needs { 
                 collect_row(mut part, plan, mapped.root(), result, mut worker)
             }
         } else { part.error = "VRL plugin execution failed" }
-        if part.data.len() > VRL_PARTITION_OUTPUT { part.error = "VRL output exceeds 64 MiB per partition, reduce the projection" }
     }
 }

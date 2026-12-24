@@ -86,7 +86,7 @@ Use `--time FIELD` or the first available `timestamp`, `@timestamp`, `ts`, `time
 
 Timeline orders occupied UTC buckets even for out-of-order inputs. Choose `1m`, `5m`, `15m`, `1h` or `1d`. Text bars scale to the busiest interval. JSON and NDJSON include `bucket_start`, `count` and optional per-group counts. A missing time fails after filtering unless you request `--skip-invalid`.
 
-`count_distinct` excludes missing and null values. Repeated values in different files count once per group. The defaults allow 100,000 group keys and 100,000 distinct group/value pairs with a combined 64 MiB encoded key budget per reducer or worker. Set `--max-keys` and `--max-distinct` to lower these limits. Overflow fails explicitly.
+`count_distinct` excludes missing and null values. Repeated values in different files count once per group. The defaults allow 100,000 group keys and 100,000 distinct group/value pairs with a combined 64 MiB encoded key budget per reducer or worker. Set `--max-keys` and `--max-distinct` to lower the count limits. Each projected record, group key and DISTINCT pair is capped at 8 MiB. Use `--max-buffer-bytes N` to lower the partition output and combined key budgets. Overflow fails explicitly. See [memory limits](architecture.md#memory-limits).
 
 Grouped timelines sort groups by encoded key within each bucket. For example, one event from lab-1 produces the following JSON array.
 
@@ -94,7 +94,7 @@ Grouped timelines sort groups by encoded key within each bucket. For example, on
 [{"bucket_start":"2026-03-01T10:00:00Z","count":1,"groups":[{"group":{"host":"lab-1"},"count":1}]}]
 ```
 
-Timeline limits count buckets, while the key cap counts bucket/group combinations. SQL supports one DISTINCT field, optionally combined with count(*). JSON types remain distinct. Strings are decoded and numeric spelling is preserved for scalar values. Without GROUP BY an empty stream yields a single zero count.
+Timeline limits count buckets, while the key cap counts bucket/group combinations. SQL supports one DISTINCT field, optionally combined with count(*). JSON types remain distinct. At every depth, keys decode strings, preserve numeric spelling and array order, and sort object members by decoded name. For example, `[1.0]` and `[1.00]` count separately. Without GROUP BY an empty stream yields a single zero count.
 
 ## SELECT
 

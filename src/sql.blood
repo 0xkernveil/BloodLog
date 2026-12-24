@@ -159,20 +159,22 @@ priv fn emit_groups(mut state: Reducer, p: Plan) needs { std.sys.Stdio } fails {
     }
 }
 
-priv const DISTINCT_LIMIT: str = "distinct limit exceeded (--max-distinct or 64 MiB key budget)"
+priv const DISTINCT_LIMIT: str = "distinct limit exceeded (--max-distinct, 8 MiB pair or --max-buffer-bytes)"
 
 // A complete group JSON object followed by one JSON value is unambiguous.
 // Keep the boundary for reduction so no reparsing or approximate hashes are needed.
 priv fn collect_distinct(mut part: Partial, p: Plan, row: std.json.DocNode, group: str, k: Field) {
-    let value = lookup(row, k) { v =>
-        if v.is_null() { return "" }
-        if v.is_str() || v.is_object() || v.is_array() { return v.to_value().encode() }
-        as_text(v)
+    let cap = std.num.min(p.max_buffer, MAX_RECORD)
+    let encoded = std.bytes.Bytes.new()
+    let ok = lookup(row, k) { v =>
+        if v.is_null() { return true }
+        append_token(mut encoded, group, cap) && canonical_value(mut encoded, v, cap)
     } ?? return
-    if value.is_empty() { return }
-    let pair = "$group$value"
+    if !ok { part.error = DISTINCT_LIMIT; return }
+    if encoded.is_empty() { return }
+    let pair = encoded.to_str() ?? ""
     if part.pairs.contains(pair) { return }
-    if part.pairs.len() >= p.max_distinct || part.key_bytes + pair.len() > KEY_BUDGET {
+    if part.pairs.len() >= p.max_distinct || part.key_bytes + pair.len() > p.max_buffer {
         part.error = DISTINCT_LIMIT
         return
     }
@@ -183,7 +185,7 @@ priv fn collect_distinct(mut part: Partial, p: Plan, row: std.json.DocNode, grou
 priv fn merge_distinct(mut state: Reducer, p: Plan, part: Partial) fails { Problem } {
     for pair in part.pairs.keys_view() {
         if state.pairs.contains(pair) { continue }
-        if state.pairs.len() >= p.max_distinct || state.key_bytes + pair.len() > KEY_BUDGET {
+        if state.pairs.len() >= p.max_distinct || state.key_bytes + pair.len() > p.max_buffer {
             fail Problem { message: DISTINCT_LIMIT }
         }
         state.key_bytes += pair.len()

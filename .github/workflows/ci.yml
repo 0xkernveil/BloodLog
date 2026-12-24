@@ -15,10 +15,31 @@ jobs:
           - runner: ubuntu-24.04-arm
             architecture: aarch64
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - run: test "$(uname -m)" = "${{ matrix.architecture }}"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Check host and compiler
+        run: |
+          test "$(uname -m)" = "${{ matrix.architecture }}"
+          python3 -c 'import sys; assert sys.version_info[:2] == (3, 13)'
+          clang --version
+          echo '__clang_major__' | clang -E -P -x c - | awk 'NF {major=$1} END {exit !(major >= 16)}'
       - run: make bootstrap && make verify
+      - name: Verify optional readers, VRL and embedding
+        if: matrix.runner == 'ubuntu-24.04'
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          export RUSTUP_TOOLCHAIN=1.100.1
+          rustc --version
+          cargo --version
+          make parquet
+          .venv/bin/python -c 'import pyarrow.parquet'
+          mkdir -p .local/v02
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/omerbenamram/pyevtx-rs/b9ab502b596caad46f888a034299903c7acf4810/samples/Security_short_selected.evtx -o .local/example.evtx
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/omerbenamram/evtx/397a868cfbf49baddd23c166e5f085c3bca0dcee/samples/security_big_sample.evtx -o .local/v02/security_big_sample.evtx
+          make integration verify-evtx verify-vrl verify-embed

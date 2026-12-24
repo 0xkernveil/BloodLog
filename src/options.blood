@@ -33,6 +33,7 @@ priv struct Plan {
     priv groups: Vec<Field> = []
     priv threads: u64 = 4
     priv limit: u64 = std.u64.MAX
+    priv max_buffer: u64 = KEY_BUDGET
     priv max_keys: u64 = 100000
     priv skip: bool = false
     priv stats: bool = false
@@ -253,6 +254,7 @@ priv fn options(args: Vec<str>) -> Plan fails { Problem } {
             }
             "--limit" => p.limit = positive(argument(args, mut i)?, arg, std.u64.MAX)?
             "--max-distinct" => p.max_distinct = positive(argument(args, mut i)?, arg, 10000000)?
+            "--max-buffer-bytes" => p.max_buffer = positive(argument(args, mut i)?, arg, KEY_BUDGET)?
             "--max-keys" => p.max_keys = positive(argument(args, mut i)?, arg, 10000000)?
             "--input" => p.input = argument(args, mut i)?
             "--audit-mode" => {

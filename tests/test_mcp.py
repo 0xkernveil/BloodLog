@@ -2,11 +2,14 @@
 import json
 import os
 from pathlib import Path
+import runpy
 import select
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVER = ROOT / "mcp/bloodlog_mcp.py"
@@ -72,6 +75,13 @@ class MCP(unittest.TestCase):
                          ("scan", "count", "query", "timeline", "sigma_check", "sigma_run", "tree")})
         self.assertTrue(all(t["annotations"]["readOnlyHint"] for t in tools))
 
+    def test_version_fallback_and_no_discovery(self):
+        for version in ("2026-07-28", "2025-03-26"):
+            response = self.request("initialize", {"protocolVersion": version})["result"]
+            self.assertEqual(response["protocolVersion"], "2025-11-25")
+        self.assertEqual(self.request("server/discover", {})["error"]["code"], -32601)
+        self.assertEqual(set(self.request("tools/list", {})["result"]), {"tools"})
+
     def test_protocol_errors_and_recovery(self):
         self.assertNotEqual(self.request("initialize", {"protocolVersion": "2025-03-26"})
                             ["result"]["protocolVersion"], "2025-03-26")
@@ -127,6 +137,45 @@ class MCP(unittest.TestCase):
         (self.root / "large").write_text(('{"x":"' + 'a' * 8192 + '"}\n') * 300)
         self.assertIn("2 MiB", self.call("scan", error=True, files=["large"]))
         self.assertEqual(self.call("count", files=["large"]), [{"count": 300}])
+
+    def test_projection_and_key_amplification(self):
+        (self.root / "tiny").write_bytes(b"{}\n" * 15000)
+        self.assertIn("2 MiB", self.call("scan", error=True, files=["tiny"], select="a" * 4096))
+        (self.root / "array").write_text('{"ts":0,"x":["' + "a" * 1441792 + '"]}\n')
+        fields = ",".join("x." + "0" * n for n in range(1, 65))
+        self.assertIn("2 MiB", self.call("count", error=True, files=["array"], group_by=fields))
+        self.assertEqual(self.call("count", files=["tiny"]), [{"count": 15000}])
+
+    def test_scanner_inherits_resource_limits(self):
+        server = runpy.run_path(str(SERVER))
+        script = """
+import json, resource, sys
+kinds = [resource.RLIMIT_CORE, resource.RLIMIT_CPU]
+if sys.platform.startswith("linux"):
+    kinds.append(resource.RLIMIT_AS)
+print(json.dumps([resource.getrlimit(kind) for kind in kinds]))
+"""
+        code, output = server["run_cli"]([sys.executable, "-I", "-c", script], [], 5, threading.Event())
+        self.assertEqual(code, 0)
+        limits = json.loads(output)
+        self.assertEqual(limits[0], [0, 0])
+        self.assertTrue(0 < limits[1][0] <= limits[1][1] <= 6)
+        if sys.platform.startswith("linux"):
+            self.assertTrue(0 < limits[2][0] <= limits[2][1] <= 512 * 1024 * 1024)
+
+    def test_group_exit_race_preserves_error_and_reaps_real_child(self):
+        server = runpy.run_path(str(SERVER))
+        # Keep the child alive past the read limit so direct kill is required.
+        script = "import os,time; os.write(1, b'x' * 2097153); time.sleep(20)"
+        for error in (PermissionError(1, "denied"), ProcessLookupError(), OSError()):
+            with self.subTest(error=error), mock.patch.object(os, "killpg", side_effect=error) as killpg:
+                with self.assertRaisesRegex(server["ToolError"], "Report exceeds 2 MiB"):
+                    server["run_cli"]([sys.executable, "-I", "-c", script], [], 5, threading.Event())
+                pid = killpg.call_args.args[0]
+                with self.assertRaises(ChildProcessError):
+                    os.waitpid(pid, os.WNOHANG)
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(pid, 0)
 
     def test_root_required(self):
         for args in ([], ["--root", "/"]):
