@@ -6,7 +6,7 @@ Include the affected version or commit, operating system, architecture, input fo
 
 ## Security boundaries
 
-BloodLog v0.2.0 is experimental. It checks input framing, EVTX header/chunk CRCs, HTML escaping, output path collisions and explicit memory limits. Report crashes, memory safety bugs, HTML injection/XSS in `-f html` output, unintended file overwrites or unbounded memory exhaustion on malformed inputs.
+BloodLog v0.3.0 is experimental. It checks input framing, EVTX header/chunk CRCs, HTML escaping, output path collisions and explicit memory limits. Report crashes, memory safety bugs, HTML injection/XSS in `-f html` output, unintended file overwrites or unbounded memory exhaustion on malformed inputs.
 
 - **Trusted VRL programs & rules:** In-process VRL runs with `stdlib-base` + `enable_crypto_functions` and disables environment, filesystem, system, network and `log` functions, with a per-stage execution checkpoint cap — however, it is **not** a sandbox for untrusted programs. Only run trusted VRL scripts and Sigma rules.
 - **Plaintext logs & reports:** CLI output, HTML reports and BloodDB exports may contain sensitive fields from your logs. Use `--select` to project only required fields before sharing output. Do not pass secrets in CLI arguments (`--vrl-expr`, `--define`), as command-line arguments can appear in process listings and shell history.

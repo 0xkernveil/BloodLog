@@ -24,3 +24,66 @@ test "SQL projections, quoted strings, and unsupported clauses" {
         assert (try options(["query", q.clone()])).is_err()
     }
 }
+
+test "distinct union across partitions skips missing and null, decodes strings" {
+    provide { std.sys.Stdio.Null } {
+        let p = options(["query", "SELECT h,count(*),COUNT(distinct u) FROM logs GROUP BY h ORDER BY count DESC"])?
+        let state = Reducer { writer: start(p) }
+        for data in [r#"{"h":1,"u":"a"}
+{"h":2,"u":null}"#, r#"{"h":1,"u":"\u0061"}
+{"h":1,"u":1}
+{"h":2}"#] {
+            merge_part(mut state, p, scan_part(data, p), "test", 0)?
+        }
+        emit_groups(mut state, p)?
+        assert state.writer.buffer.to_str()? == "{\"h\":1,\"count\":3,\"count_distinct\":2}\n{\"h\":2,\"count\":2,\"count_distinct\":0}\n"
+    }
+}
+
+test "distinct cap applies within and across batches" {
+    provide { std.sys.Stdio.Null } {
+        let p = options(["query", "select count(distinct u) from logs", "--max-distinct", "1"])?
+        let state = Reducer { writer: start(p) }
+        let a = scan_part(r#"{"u":"1"}"#, p)
+        let b = scan_part(r#"{"u":1}"#, p)
+        merge_part(mut state, p, a, "a", 0)?
+        merge_part(mut state, p, a, "a", 0)?
+        assert (try merge_distinct(mut state, p, b)).is_err()
+        assert scan_part("{\"u\":1}\n{\"u\":2}", p).error == DISTINCT_LIMIT
+        assert scan_part("", p).pairs.is_empty()
+        let full = Reducer { writer: start(p), key_bytes: KEY_BUDGET }
+        assert (try merge_distinct(mut full, p, a)).is_err()
+        assert full.pairs.is_empty()
+    }
+}
+
+test "timeline emits occupied UTC buckets chronologically" {
+    provide { std.sys.Stdio.Null } {
+        let p = options(["timeline", "--bucket", "5m", "--format", "ndjson", "--skip-invalid"])?
+        let state = Reducer { writer: start(p) }
+        let data = r#"{"ts":300}
+{}
+{"ts":"1970-01-01T01:04:59.999+01:00"}
+{"ts":0}"#
+        merge_part(mut state, p, scan_part(data, p), "test", 0)?
+        emit_timeline(mut state, p)?
+        assert state.invalid == 1
+        assert state.writer.buffer.to_str()? == "{\"bucket_start\":\"1970-01-01T00:00:00Z\",\"count\":2}\n{\"bucket_start\":\"1970-01-01T00:05:00Z\",\"count\":1}\n"
+    }
+}
+
+test "timeline rejects unbounded or ambiguous requests" {
+    assert (try options(["timeline"])).is_err()
+    for arg in ["2m","0m","60s"] { assert (try options(["timeline","--bucket",arg.clone()])).is_err() }
+    let p = options(["timeline","--bucket","1h","--max-keys","1"])?
+    assert !scan_part("{}", p).error.is_empty()
+    assert scan_part("", p).groups.is_empty()
+    assert scan_part("{\"ts\":0}\n{\"ts\":3600}", p).error == GROUP_LIMIT
+}
+
+test "timeline accepts ISO calendar dates and signed epoch seconds" {
+    assert (timestamp("1970-01-01") ?? 1) == 0
+    assert (timestamp("1970-01-01T00:00:01.5") ?? 0) == 1500000000
+    assert (timestamp("-0.5") ?? 0) == -500000000
+    assert timestamp("1970-02-31").is_none()
+}

@@ -1,17 +1,18 @@
+BLOOD_VERSION := 0.0.22
 BLOOD ?= $(if $(wildcard .local/toolchain/blood),.local/toolchain/blood,blood)
 PYTHON ?= python3
 TEST_PYTHON ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,$(PYTHON))
 BLOODDB ?= ../blooddb/build/blooddb
-.PHONY: all bootstrap formats parquet evtx verify-evtx vrl verify-vrl verify-blooddb verify-embed bench-deps test integration check verify bench clean
+.PHONY: all verify-mcp bootstrap formats parquet evtx verify-evtx vrl verify-vrl verify-blooddb verify-embed bench-deps test integration check verify bench clean
 # The Blood commands share one project store. Serialise even under make -j.
 .NOTPARALLEL:
 
 all: build/bloodlog
 
 bootstrap:
-	./scripts/bootstrap.sh
+	./scripts/bootstrap.sh $(BLOOD_VERSION)
 
-build/bloodlog: workspace.blood package.blood package.lock vrl/loader.c evtx/loader.c $(wildcard src/*.blood)
+build/bloodlog: scripts/bootstrap.sh workspace.blood package.blood package.lock vrl/loader.c evtx/loader.c $(wildcard src/*.blood)
 	mkdir -p build
 	$(BLOOD) build bloodlog.main -o $@
 
@@ -25,7 +26,10 @@ check:
 	$(BLOOD) check
 	$(BLOOD) lint
 
-verify: test check integration
+verify: test check integration verify-mcp
+
+verify-mcp: build/bloodlog
+	$(PYTHON) -m unittest tests/test_mcp.py
 
 vrl: build/bloodlog build/libbloodlog_vrl
 

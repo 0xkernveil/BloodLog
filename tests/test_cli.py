@@ -37,9 +37,70 @@ class Queries(unittest.TestCase):
         self.addCleanup(self.work.cleanup)
         self.root = Path(self.work.name)
 
+    def test_timeline_utc_sorted_groups_and_formats(self):
+        data = ndjson([{"ts": "1970-01-01T01:05:00+01:00", "h": "z"},
+                       {"ts": 299.99, "h": "a"}, {"ts": 0, "h": "a"},
+                       {"ts": "1970-01-01T00:00:00Z"}, {"skip": True}])
+        args = ["timeline", "--bucket", "5m", "--group-by", "h", "--where", "not skip exists"]
+        expected = [
+            {"bucket_start": "1970-01-01T00:00:00Z", "count": 3,
+             "groups": [{"group": {"h": "a"}, "count": 2}, {"group": {"h": None}, "count": 1}]},
+            {"bucket_start": "1970-01-01T00:05:00Z", "count": 1, "groups": [{"group": {"h": "z"}, "count": 1}]}]
+        self.assertEqual(events(*args, "-f", "ndjson", data=data), expected)
+        self.assertEqual(json.loads(run_cli(*args, "-f", "json", data=data).stdout), expected)
+        lines = run_cli(*args, data=data).stdout.decode().splitlines()
+        self.assertEqual([line.count("#") for line in lines], [40, 14])
+
+    def test_timeline_epoch_units_and_limits(self):
+        rows = ndjson([{"t": 1700000000 * scale} for scale in [1, 1000, 1000000, 1000000000]])
+        for size, seconds in zip(["1m", "5m", "15m", "1h", "1d"], [60, 300, 900, 3600, 86400]):
+            args = ["timeline", "--bucket", size, "--time", "t", "-f", "json"]
+            start = dt.datetime.fromtimestamp(1700000000 // seconds * seconds, dt.timezone.utc)
+            self.assertEqual(json.loads(run_cli(*args, data=rows).stdout),
+                             [{"bucket_start": start.strftime("%Y-%m-%dT%H:%M:%SZ"), "count": 4}])
+        self.assertEqual(json.loads(run_cli(*args).stdout), [])
+        self.assertIn(b"event time", run_cli(*args, data="{}", expect=2).stderr)
+        skipped = run_cli(*args, "--skip-invalid", data="{}")
+        self.assertEqual(json.loads(skipped.stderr)["invalid"], 1)
+        self.assertIn(b"group limit", run_cli(*args, "--max-keys", 1, data=rows+'\n{"t":0}', expect=2).stderr)
+        for opts in [[], ["--bucket", "2m"], ["--bucket", "1m", "--top", "2"]]:
+            run_cli("timeline", *opts, expect=2)
+
+    def test_distinct_exact_sqlite_parity_across_files(self):
+        import sqlite3
+        query = "SELECT host, count(*), count(DISTINCT user) FROM logs WHERE x=1 GROUP BY host ORDER BY count(*) DESC"
+        rows = [{"host": str(i % 11), "user": None if i % 5 == 0 else str(i % 73), "x": i % 2}
+                for i in range(31000)]
+        files = [self.root / name for name in ("a.ndjson", "b.ndjson")]
+        files[0].write_text(ndjson(rows[:28000]))
+        files[1].write_text(ndjson(rows[28000:]))
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.execute("create table logs(host, user, x)")
+        db.executemany("insert into logs values(:host, :user, :x)", rows)
+        oracle = {host: (count, distinct) for host, count, distinct in db.execute(query)}
+        a = events("query", query, "-j", 1, *files)
+        self.assertEqual({r["host"]: (r["count"], r["count_distinct"]) for r in a}, oracle)
+        self.assertEqual(a, events("query", query, "-j", 4, *files))
+
+    def test_distinct_empty_types_and_overflow(self):
+        q = "select count(*), count(distinct nested.u) from logs"
+        self.assertEqual(events("query", q), [{"count": 0, "count_distinct": 0}])
+        rows = ndjson([{"nested": {"u": u}} for u in (None, 1, True, "1", "", "1")]+[{}])
+        self.assertEqual(events("query", q, data=rows), [{"count": 7, "count_distinct": 4}])
+        result = run_cli("query", q, "--max-distinct", 3, data=rows, expect=2)
+        self.assertIn(b"distinct limit", result.stderr)
+        self.assertFalse(result.stdout)
+        for i in range(2):
+            (self.root / str(i)).write_text(json.dumps({"nested": {"u": i}}))
+        result = run_cli("query", q, "--max-distinct", 1, self.root / "0", self.root / "1", expect=2)
+        self.assertIn(b"distinct limit", result.stderr)
+        for expr in ("count(distinct *)", "count(distinct x),count(distinct y)", "count(*),count(*)"):
+            run_cli("query", f"select {expr} from logs", expect=2)
+
     def test_differential_parallel_filter_and_groups(self):
         rng = random.Random(37)
-        choices = ["alice", "БОБ", "user \u2764", "a,b", "edge\ncase"]
+        choices = ["alice", "BOBÉ", "user \u2764", "a,b", "edge\ncase"]
         rows = [{"id": i, "data": {"users": [rng.choice(choices)]},
                  "code": rng.randrange(-128, 300), "msg": "quoted \"x\" " * rng.randrange(1, 6)}
                 for i in range(25000)]
@@ -261,8 +322,8 @@ class Queries(unittest.TestCase):
             "node=B type=SYSCALL msg=audit(10.0:1): pid=22",
             "node=B type=EOE msg=audit(10.0:1):",
             'node=A type=SYSCALL msg=audit(10.0:1): pid=11 comm="414243"',
-            "node=A type=EXECVE msg=audit(10.0:1): argc=2 a0=414243 a1_len=8 a1[0]=D090D0",
-            "node=A type=EXECVE msg=audit(10.0:1): a1[1]=91",
+            "node=A type=EXECVE msg=audit(10.0:1): argc=2 a0=414243 a1_len=8 a1[0]=C389C3",
+            "node=A type=EXECVE msg=audit(10.0:1): a1[1]=88",
             "node=A type=PATH msg=audit(10.0:1): name=2F61",
             "node=A type=PATH msg=audit(10.0:1): name=2F62",
             "node=A type=EOE msg=audit(10.0:1):",
@@ -275,7 +336,7 @@ class Queries(unittest.TestCase):
         self.assertEqual([h["source"]["record"] for h in got], [1, 2, 10, 11])
         a, b, c, d = [v["event"] for v in got]
         self.assertEqual((a["pid"], b["pid"], a["host"], b["host"]), ("11", "22", "A", "B"))
-        self.assertEqual(a["argv"], ["ABC", "АБ"])
+        self.assertEqual(a["argv"], ["ABC", "ÉÈ"])
         self.assertEqual(a["comm"], "414243")
         self.assertEqual(d["argv"], ["a", "b"])
         self.assertEqual([r["name"] for r in a["paths"]], ["/a", "/b"])
@@ -287,7 +348,7 @@ class Queries(unittest.TestCase):
         self.assertEqual(more[2]["audit_end"], "eof")
 
     def test_audit_split_kernel_lengths_and_quote_provenance(self):
-        long_text = "пример" * 954
+        long_text = "éééééé" * 954
         encoded = long_text.encode().hex().upper()
         quoted = "4142" * 950
         prefix = "type=EXECVE msg=audit(1770000000.1:99): "
@@ -389,7 +450,7 @@ class Queries(unittest.TestCase):
             ("Image|contains|windash: '-beta'", "a"),
             ("Image|contains: '-beta'", "a"),
             ("Image|contains: ['alpha', 'other?']", "a"),
-            ("Image|contains: 'тест'", "a"),
+            ("Image|contains: 'tést'", "a"),
             ("Image|contains: 'abc'", "not a"),
             ("EventID: 7", "a or b"),
             ("EventID: [1, 2]", "not a and b"),
@@ -409,9 +470,9 @@ class Queries(unittest.TestCase):
             return (f"title: probe{i}\nlogsource:\n  product: windows\n  category: process_creation\n"
                     f"detection:\n  a:\n    {field}\n  b:\n    User: analyst\n  condition: {expr}\n")
         rules.write_text("---\n".join(doc(i, *p) for i, p in enumerate(probes)))
-        vals = [None, "beta.exe", "delta.exe", "C:\\ALPHA\\beta1.exe", "тЕсТ", "alpha—beta",
+        vals = [None, "beta.exe", "delta.exe", "C:\\ALPHA\\beta1.exe", "tÉsT", "alpha—beta",
                 "alpha/beta", "delta2.exe", 7, ["alpha", "Beta"], ["abc", "alpha/beta"],
-                {"child": "key value"}, "x" * 2048 + "альфаALPHA.exe"]
+                {"child": "key value"}, "x" * 2048 + "alphaALPHA.exe"]
         rows = []
         for i in range(1200):
             event = {"index": i, "binding": "analyst", "noise": {"a": [i, None, "KEY value" if i % 23 == 0 else ""]}}
@@ -481,7 +542,7 @@ class Queries(unittest.TestCase):
         run_cli("sigma", "-r", rules, ROOT / "examples/processes.ndjson", expect=2)
 
     def test_blooddb_formats_identity_and_duplicate_protection(self):
-        source = self.root / 'э:"x".ndjson'
+        source = self.root / 'é:"x".ndjson'
         base = ROOT / "examples/correlation/auth.yml"
         row = {"event": "failure", "data": {"text": "a\nb:\u2028c"}, "host": "u"}
         source.write_text("\n" + ndjson([row] * 900))

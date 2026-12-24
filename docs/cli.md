@@ -1,7 +1,8 @@
-# Справочник BloodLog
+# BloodLog CLI reference
 
 ```text
 bloodlog [scan|count] [OPTIONS] [FILE ...]
+bloodlog timeline --bucket 1m|5m|15m|1h|1d [--group-by FIELD] [--format text|json|ndjson] [FILE ...]
 bloodlog query 'SELECT … FROM logs …' [OPTIONS] [FILE ...]
 bloodlog vrl-check [PATH ...] [-r RULES] [--vrl-filter FILE] [--vrl-timezone TZ]
 bloodlog vrl -r PATH [-r PATH ...] [OPTIONS] [FILE ...]
@@ -12,11 +13,11 @@ bloodlog correlate --by FIELDS --within DURATION --threshold N [OPTIONS] [FILE .
 bloodlog tree [-f tree] [OPTIONS] [FILE ...]
 ```
 
-`--help` и `--version` работают первым аргументом. Без команды выполняется `scan`. Отсутствие путей означает stdin. Знак `-` разрешён как вход один раз. После `--` все аргументы считаются путями. Файлы читаются в порядке передачи. Корреляции дополнительно могут упорядочить подходящие записи в ограниченном интервале времени.
+Use `--help` or `--version` first. The default command is `scan`. With no paths the CLI reads stdin. Use `-` once for stdin and `--` to end options. Files are read in argument order.
 
-## Преобразования VRL
+## VRL transformations
 
-После `make vrl` доступны [программы VRL](vrl.md). `--vrl FILE` и `--vrl-expr CODE` можно повторять и сочетать. После них одно условие `--vrl-filter FILE` или `--vrl-filter-expr CODE` отбирает записи до обработки параметров запроса. `--vrl-timezone TZ` задаёт временную зону, по умолчанию UTC. Режим `--vrl-mode runtime` отключает автоматическое ускорение простых предикатов в Blood.
+Build [VRL](vrl.md) with `make vrl`. Combine `--vrl FILE` and `--vrl-expr CODE` in order. Apply `--vrl-filter FILE` or `--vrl-filter-expr CODE` after remapping. Choose a timezone with `--vrl-timezone TZ` or disable predicate optimization with `--vrl-mode runtime`.
 
 ```sh
 ./bloodlog count --vrl-filter-expr '.EventID == 1 && exists(.Image)' examples/processes.ndjson
@@ -25,11 +26,11 @@ bloodlog tree [-f tree] [OPTIONS] [FILE ...]
 ./bloodlog vrl -r examples/vrl/rules --with-source --select host,event examples/auth.ndjson
 ```
 
-Команда `vrl` проверяет событие каждым правилом из `-r`. Правило — файл с логическим выражением VRL, доступ к событию и метаданным только для чтения. Допускаются несколько файлов и каталогов. Подробности в [описании правил](vrl.md#независимые-правила-vrl).
+The `vrl` command evaluates independent read-only rules supplied with `-r`.
 
-При использовании VRL `--stats` добавляет счётчики `vrl_input`, `vrl_native`, `vrl_aborted`, `vrl_filtered` и `vrl_errors`. `--skip-invalid` пропускает отдельные ошибки исполнения и учитывает их в `invalid`. Ошибка компиляции всегда останавливает запуск.
+VRL stats include `vrl_input`, `vrl_native`, `vrl_aborted`, `vrl_filtered` and `vrl_errors`. Skipped row errors also increment `invalid`.
 
-## Отбор
+## Filters
 
 ```sh
 ./bloodlog -w 'EventID=1 and (Image endswith .exe or User ieq alex)' \
@@ -38,25 +39,25 @@ printf '%s\n' '{"ip":"192.0.2.7","n":2}' | ./bloodlog -w 'ip cidr 192.0.2.0/24 a
 printf '%s\n' '{"nested":{"users":["alex"]}}' | ./bloodlog -s nested.users.0
 ```
 
-- `--where` или `-w` принимает одно выражение. Приоритет от высшего к низшему — скобки, `not`, `and`, `or`. До 256 предикатов и 1 024 лексемы.
-- Сначала ищется буквальный ключ верхнего уровня. Затем `a.b.0` трактуется как путь во вложенный объект и индекс массива с нуля. Имена полей чувствительны к регистру.
-- Строки с пробелами и знаками операторов заключайте в одинарные или двойные кавычки. Чтобы включить саму кавычку, удвойте её. Обратная косая черта передаётся буквально. Учитывайте отдельное экранирование вашей оболочки.
-- `--select` или `-s` задаёт поля через запятую. Результат плоский. Вложенное имя сохраняется как ключ с точками. Для отсутствующего поля возвращается JSON `null`. Без проекции возвращается весь объект.
-- Для массива обычное сравнение истинно, если оно истинно хотя бы для одного элемента, включая `!=`. Чтобы исключить любое вхождение, используйте `not tags=demo`. `exists` и `missing` проверяют само поле.
+- Pass one expression to `--where` or `-w`. Precedence is `not`, `and`, then `or`. Parentheses override it.
+- Literal top-level names win. Dotted traversal such as `a.b.0` supports numeric array indexes.
+- Quote strings containing whitespace or operators. Protect the entire expression from the shell.
+- `--select` or `-s` accepts comma-separated fields and emits a flat object with null for missing keys.
+- Array comparisons succeed for any matching element, including `!=`. Use `not tags=demo` to exclude a tag. Presence operators inspect the field itself.
 
-| Оператор | Смысл |
+| Operator | Meaning |
 |---|---|
-| `=`, `==`, `!=` | Точное текстовое сравнение скаляра. Число `1` и строка `"1"` совпадут, а `1.0` отличается от `1` |
-| `ieq` | Равенство без учёта регистра |
-| `contains`, `icontains` | Вхождение с учётом регистра или без него |
-| `startswith`, `endswith` | Префикс или суффикс с учётом регистра |
-| `~`, `matches` | Регулярное выражение из пакета Blood `regex`. Компилируется до открытия журналов |
-| `>`, `>=`, `<`, `<=` | Числовое сравнение. Для пар целых используются `i64` или `u64`, иначе `f64`. Нечисловые значения не совпадают |
-| `cidr` | Принадлежность сети IPv4 или IPv6. Семейства адресов должны совпадать |
-| `exists`, `missing` | Присутствие или отсутствие поля, без правого операнда |
-| `= null`, `!= null` | Явный null или присутствующее значение, отличное от null. Для отсутствующего ключа оба дают false. `"null"` означает строку |
+| `=`, `==`, `!=` | Exact scalar text. Number 1 matches string "1". Number 1.0 has a different spelling |
+| `ieq` | Case-insensitive equality |
+| `contains`, `icontains` | Case-sensitive or insensitive substring |
+| `startswith`, `endswith` | Case-sensitive prefix or suffix |
+| `~`, `matches` | Blood regex compiled before reading logs |
+| `>`, `>=`, `<`, `<=` | Numeric comparison using signed or unsigned integers when possible, then floating point |
+| `cidr` | IPv4 or IPv6 membership within the same address family |
+| `exists`, `missing` | Presence or absence without a right operand |
+| `= null`, `!= null` | Explicit null or present non-null value. Missing keys match neither. Quote "null" for text |
 
-## Подсчёт и интервалы
+## Counts and intervals
 
 ```sh
 ./bloodlog count -w 'event=success' examples/auth.ndjson
@@ -65,15 +66,35 @@ printf '%s\n' '{"nested":{"users":["alex"]}}' | ./bloodlog -s nested.users.0
   --until 2026-03-01T11:00:00Z examples/auth.ndjson
 ```
 
-`count` и `--count` возвращают `{"count":N}`. `--group-by` возвращает объекты вида `{"group":{"host":"lab-1"},"count":4}`. Ключи появляются в порядке первого наблюдения. Отсутствующий ключ объединяется с явным null. Строковые ключи сравниваются после декодирования JSON. В числовых ключах учитывается исходная форма числа. Для вложенных объектов учитывается порядок полей.
+`count` and `--count` return `{"count":N}`. Grouping returns records such as `{"group":{"host":"lab-1"},"count":4}` in first-seen order. Missing and null keys merge. Strings are decoded. Numeric spelling and nested object field order matter.
 
-`--top N` сортирует группы по убыванию счётчика. При равенстве сохраняется порядок первого наблюдения. `--limit N` ограничивает число выданных результатов, оставшаяся часть входа всё равно проверяется. Для группировки в памяти хранятся все уникальные ключи до заданного предела.
+`--top N` sorts by descending count, retaining first-seen ties. `--limit N` bounds emitted results while validating all input. Group state retains all keys up to the cap.
 
-`--bucket 5m` группирует по началу фиксированного интервала UTC, кратного пяти минутам от Unix epoch. Слева граница включена, справа исключена. Пустые интервалы не добавляются. При отсутствии сортировки группы остаются в порядке появления. `bucket` в списке полей группировки при этом зарезервирован.
+`--bucket 5m` adds a reserved `bucket` key at the UTC start of each occupied half-open interval aligned to the Unix epoch. Ordinary groups retain arrival order.
 
-Время выбирается через `--time FIELD` или первое подходящее по имени поле `timestamp`, `@timestamp`, `ts`, `time`, `UtcTime`, `TimeCreated`. При автоматическом выборе для `UtcTime` понимается запись Sysmon с пробелом вместо `T` и временем UTC без суффикса. Поддерживаются RFC 3339 с зоной, неотрицательные Unix-секунды до десяти цифр с дробной частью до девяти знаков, а также целые миллисекунды, микросекунды и наносекунды из 13, 16 и 19 цифр. Внутреннее представление — знаковые 64-битные наносекунды. Указывайте зону для дат из внешних систем.
+Use `--time FIELD` or the first available `timestamp`, `@timestamp`, `ts`, `time`, `UtcTime` or `TimeCreated`. Accepted forms include RFC 3339 offsets, ISO dates and zone-free ISO date-times interpreted as UTC, Sysmon UtcTime with a space, Unix seconds with up to nine fractional places and 13/16/19-digit integer milliseconds/microseconds/nanoseconds. Internal time is signed 64-bit nanoseconds.
 
-`--since` включает нижнюю границу, `--until` исключает верхнюю. Если указан диапазон или интервал группировки и после `--where` попалось событие без корректного времени, запрос завершается ошибкой. С `--skip-invalid` такая запись попадёт в счётчик `invalid`.
+`--since` includes the lower bound and `--until` excludes the upper bound. With time filters or buckets, a matching row without a valid time fails unless `--skip-invalid` is set. Check the invalid counter.
+
+## Timeline and exact distinct counts
+
+```sh
+./bloodlog timeline --bucket 5m --where 'event=failure' --group-by host examples/auth.ndjson
+./bloodlog timeline --bucket 1m --format json examples/auth.ndjson
+./bloodlog query 'SELECT host, count(*), count(DISTINCT user) FROM logs GROUP BY host ORDER BY count DESC' examples/auth.ndjson
+```
+
+Timeline orders occupied UTC buckets even for out-of-order inputs. Choose `1m`, `5m`, `15m`, `1h` or `1d`. Text bars scale to the busiest interval. JSON and NDJSON include `bucket_start`, `count` and optional per-group counts. A missing time fails after filtering unless you request `--skip-invalid`.
+
+`count_distinct` excludes missing and null values. Repeated values in different files count once per group. The defaults allow 100,000 group keys and 100,000 distinct group/value pairs with a combined 64 MiB encoded key budget per reducer or worker. Set `--max-keys` and `--max-distinct` to lower these limits. Overflow fails explicitly.
+
+Grouped timelines sort groups by encoded key within each bucket. For example, one event from lab-1 produces the following JSON array.
+
+```json
+[{"bucket_start":"2026-03-01T10:00:00Z","count":1,"groups":[{"group":{"host":"lab-1"},"count":1}]}]
+```
+
+Timeline limits count buckets, while the key cap counts bucket/group combinations. SQL supports one DISTINCT field, optionally combined with count(*). JSON types remain distinct. Strings are decoded and numeric spelling is preserved for scalar values. Without GROUP BY an empty stream yields a single zero count.
 
 ## SELECT
 
@@ -84,24 +105,24 @@ SELECT count(*) FROM logs WHERE EventID = 1
 SELECT host, user, count(*) FROM logs GROUP BY host, user ORDER BY count DESC LIMIT 10
 ```
 
-Работает одна виртуальная таблица `logs`. Входные файлы передаются отдельными аргументами. `WHERE` использует описанный выше синтаксис. При группировке поля SELECT и GROUP BY должны совпадать по списку и порядку, затем в SELECT стоит `count(*)`. Результат плоский, например `{"host":"lab-1","count":4}`. Поддерживается только сортировка групп по `count` или `count(*)`. Направление по умолчанию — ASC. Параметры `--where`, `--select`, `--group-by`, `--bucket`, `--limit` и `--top` с SQL не смешиваются.
+Query one virtual table named `logs`. Supply paths as CLI operands. Put projection, WHERE, grouping and LIMIT in SQL. Group fields must precede aggregates and match GROUP BY in order. ORDER BY count or count(*) requires grouped count(*). Equal counts retain first-seen order.
 
-## Входные форматы
+## Input formats
 
-`-i` или `--input` задаёт формат сразу для всех файлов. При `auto` тип определяется именем. Для `.log` без распознаваемого суффикса и для stdin по умолчанию выбран NDJSON.
+`-i` or `--input` sets one format for all files. Auto detection uses each name. Unrecognized names and stdin default to NDJSON.
 
-| Вариант | Автоопределение | Контракт |
+| Format | Automatic selection | Contract |
 |---|---|---|
-| `ndjson`, `jsonl` | общий случай | Строки UTF-8 с объектами. Пустые строки пропускаются. Последний перевод строки необязателен |
-| `raw` | Только явный выбор | Непустая строка UTF-8 в поле `message`. Начальные и конечные пробелы сохраняются |
-| `json` | `.json` | Один объект или массив объектов. Элементы выделяются последовательно, разрешён форматированный JSON |
-| `csv` | `.csv` | Разделитель запятая, строгие кавычки, до 4 096 столбцов, обязательный уникальный непустой заголовок |
-| `syslog` | `.syslog`, имя `syslog` | Приоритет PRI, `facility`, `severity`, `timestamp`, `host`, `app`, `pid` и `message` при наличии. `structured_data` остаётся строкой |
-| `auditd`, `audit` | `.audit`, `.auditd`, суффикс `audit.log` | Нужны `type=` и `msg=audit(...:...)`. `node` также становится `host`. Из повторных ключей выбирается первый, всё сохраняется в `raw` |
-| `parquet` | `.parquet`, `.pq` | Нужен файл с произвольным доступом |
-| `evtx` | `.evtx` | Нужен файл. Исходная декодированная структура доступна как `Event` |
+| `ndjson`, `jsonl` | default | UTF-8 object per line. Blank lines ignored and final newline optional |
+| `raw` | explicit only | Nonempty UTF-8 line in `message` with surrounding whitespace retained |
+| `json` | .json | One object or a streamed array of objects. Pretty printing allowed |
+| `csv` | .csv | Comma-separated, strict quoting, up to 4,096 columns with unique nonempty headers |
+| `syslog` | .syslog or syslog | PRI, facility, severity, timestamp, host, app and message when available |
+| `auditd`, `audit` | .audit, .auditd or audit.log suffix | Requires type and audit message header. Node supplies host. Raw line retained |
+| `parquet` | .parquet, .pq | Seekable file required |
+| `evtx` | .evtx | File required. Original decoded structure under `Event` |
 
-В текстовых форматах поддерживается начальный UTF-8 BOM. Год и зона для даты вида `Oct  9 10:11:12` не додумываются. Для временных запросов такую дату сначала нужно дополнить.
+Text input accepts a leading UTF-8 BOM. Supply an explicit year and zone before time analysis of traditional timestamps such as `Oct  9 10:11:12`.
 
 ```sh
 printf '%s\n' '<34>Oct  9 10:11:12 edge app[237]: ready' | ./bloodlog -i syslog -s host,app,pid,message
@@ -116,57 +137,57 @@ printf '%s\n' 'node=h1 type=SYSCALL msg=audit(1710000000.017:123): pid=27 ppid=1
 ./bloodlog tree -f tree examples/arm64.audit
 ```
 
-По умолчанию `--audit-mode event` собирает [девять физических записей](../examples/arm64.audit) в два события. Внутри одного файла ключом служат `node` и полный `audit_id` с временем и серийным номером. Сборка проходит **до** VRL и фильтров. События выходят в порядке первой строки. Ведущей записью служит первый `SYSCALL`, при его отсутствии берётся первая запись группы.
+Default `--audit-mode event` assembles records by node and audit ID. SYSCALL supplies principal fields.
 
-- `audit_records` сохраняет все нормализованные записи со своим `raw`. Внешний `raw` содержит исходные строки этой группы, соединённые LF. Терминаторы строк и начальный BOM не сохраняются. `audit_lines` хранит номера строк, `audit_start` и `source.record` указывают на первую. `source.row` считает собранные события.
-- `paths` содержит все `PATH` по порядку, `cwd` берётся из `CWD`, `proctitle` из `PROCTITLE`. Шестнадцатеричные текстовые поля, включая `name`, `comm`, `exe` и `EXECVE.aN`, декодируются при допустимом UTF-8. Строки в двойных кавычках остаются [буквальными вплоть до последнего символа](https://github.com/torvalds/linux/blob/v6.8/kernel/audit.c#L1954-L1997), включая обратную косую черту. Регистры `SYSCALL.a0..a3` не декодируются.
-- В обогащённых записях auditd [байт `0x1D`](https://github.com/linux-audit/audit-userspace/blob/master/lib/libaudit.h#L93-L94) отделяет системные данные от дополнительных полей. Например, `arch` и `ARCH` сохраняются под исходными именами. В `raw` остаётся и сам разделитель.
-- `argv` собирается из `EXECVE` по `argc`, до 32 768 аргументов. Для фрагментов `aN[M]` проверяется длина `aN_len` в представлении [ядра Linux](https://github.com/torvalds/linux/blob/v6.8/kernel/auditsc.c#L1075-L1232). Пропуск фрагмента даёт `null` в позиции аргумента. Без `argc` доступно разбиение `proctitle` по NUL. Это запасной источник, он может быть усечён.
-- `audit_end` принимает `eoe` при получении `EOE`, `timeout` при истечении интервала и `eof` в конце файла. `--audit-timeout 2s` отсчитывается от времени события до максимальной замеченной метки файла. Ожидание ввода по настенным часам ничего не закрывает. Поздние строки уже выданной группы могут образовать следующую неполную группу. При ротации обрабатывайте части одного события в одном входном потоке.
-- `--audit-max-pending` задаёт число ожидающих групп, по умолчанию 4 096, максимум 100 000. Дополнительно действуют 64 МиБ на буфер сборки, 4 096 записей на группу и 8 МиБ на группу и собранный JSON. Переполнение завершает запрос. `--stats` добавляет `audit_lines` и `audit_without_eoe` в режиме сборки.
-- `--audit-mode line` обрабатывает каждую строку отдельно с тем же распознаванием строковых полей. Этот режим подходит для диагностики и воспроизведения построчных запросов. Лимиты сборки с ним не сочетаются.
+- `audit_records` retains normalized records and raw data. `audit_lines` counts physical lines. `audit_start` and `source.record` identify the starting line. `source.row` is global.
+- `paths` preserves PATH order. CWD supplies cwd. Encoded fields such as name, comm, exe and EXECVE arguments are decoded separately from syscall register values.
+- Enriched auditd separates additional fields with byte 0x1D. Original raw text remains available.
+- EXECVE reconstructs `argv` from argc and numbered fragments, up to 32,768 arguments. Missing fragments can yield null. PROCTITLE supplies a fallback.
+- `audit_end` records eoe, timeout or eof. Default event-time timeout is 2s.
+- `--audit-max-pending` defaults to 4,096 groups with a 64 MiB cap. Stats report audit_lines and audit_without_eoe.
+- `--audit-mode line` reads individual records.
 
 ### Windows EVTX
 
-Соберите `make evtx` и запускайте `./bloodlog`. Нужен обычный файл с произвольным доступом. Декодер работает внутри процесса, проверяет заголовок и контрольные суммы блоков. Последний заранее выделенный пустой блок допускается только при проверенном шаблоне и корректной контрольной сумме заголовка. Повреждение блока данных прерывает обработку, включая режим `--skip-invalid`. Подробности преобразования полей есть в [описании Sigma](sigma.md#исходные-поля-windows).
+Run `make evtx` and invoke `./bloodlog` on a regular file. Corrupt framing and CRC errors are fatal even with `--skip-invalid`.
 
 ### Parquet
 
-При наличии VRL всегда нужны строки. `auto` переключается на PyArrow, а явный `native` возвращает ошибку, чтобы подсчёт по метаданным не пропустил преобразование.
+VRL requires rows. Auto mode falls back to PyArrow for general queries, including DISTINCT.
 
-- `--parquet-mode auto` использует нативные метаданные для простого `count` по плоской схеме. Фильтры и чтение строк идут через PyArrow, чтобы сохранить логические типы.
-- `--parquet-mode native` работает только с `count` без диапазона времени. Поддерживаются конъюнкции сравнений знаковых физических INT32 и INT64 с целыми и сравнения UTF-8 на `=` или `!=`. Проверьте схему перед выбором режима. Пакет Blood не раскрывает все логические аннотации физических типов.
-- `--parquet-mode rows` всегда читает строки через PyArrow пакетами до 4 096 записей. Временные значения передаются в ISO-формате, Decimal и UUID как строки, бинарные поля как объект с ключом `$binary` и Base64. Непредставимые значения, включая NaN и бесконечность, завершают запрос ошибкой.
+- `--parquet-mode auto` can count via native metadata without a predicate.
+- `--parquet-mode native` supports plain counts without time filters, signed physical INT32/INT64 comparison conjunctions and UTF-8 equality or inequality. Check logical annotations before use.
+- `--parquet-mode rows` always streams PyArrow batches. Binary values use `$binary`.
 
-Простой подсчёт по метаданным и пропуск страниц по статистике не проверяют целостность всех страниц. Не меняйте отображаемый в память файл во время запроса. Для чтения EVTX и полного Parquet используйте `./bloodlog` после `make formats`.
+Metadata counts and statistics pruning do not validate every data page. Use `make formats` and the launcher for adapter support.
 
-## Временные корреляции
+## Temporal correlations
 
 ```sh
 ./bloodlog correlate --by user --within 1m --where 'event=failure' --threshold 3 \
   --watermark 5s --late fail --cooldown 10s --stats examples/auth.ndjson
 ```
 
-Без `--watermark` убывание времени останавливает запрос. `--watermark D` разрешает отклонение до `D`, включая границу. `--late drop` пропускает более ранние события с отдельным счётчиком, по умолчанию действует `--late fail`. `--max-reorder N` ограничивает число отложенных наблюдений, стандартно 100 000. `--cooldown D` ограничивает повторные срабатывания порогов для каждого ключа. Все эти опции доступны также для соответствующих [корреляций Sigma](sigma.md#временные-окна). Они не сортируют `scan` и `tree`.
+Decreasing timestamps fail by default. `--watermark D` allows bounded disorder including the boundary. Choose `--late fail` or `--late drop` and cap buffered events with `--max-reorder N`. `--cooldown D` suppresses repeated threshold hits. Reordering applies only to correlation.
 
-## Дерево процессов
+## Process trees
 
-`tree` использует ProcessGuid или PID в пределах хоста. Доступны нормализованные `pid`, `ppid`, `image`, `host`, пути вроде `process.parent.pid`, Sysmon 1 и 5, Windows Security 4688 и 4689, а также успешные auditd SYSCALL `execve` и `execveat`. Номера 59 и 322 трактуются как x86-64 при подходящем или отсутствующем `arch`. Для [arm64](https://github.com/linux-audit/audit-userspace/blob/master/lib/aarch64_table.h) выбраны 221 и 281 при `arch=c00000b7`, `0xc00000b7`, `arm64` или `aarch64`. В нормализованных записях для завершения можно указать `action=exit`.
+`tree` links ProcessGuid or PID by host. It accepts normalized pid, ppid, image, host, nested process fields, Sysmon 1/5, Security 4688/4689 and successful auditd execve/execveat. Syscalls 59/322 use x86-64 or absent arch. ARM64 uses 221/281 with c00000b7, 0xc00000b7, arm64 or aarch64. Use `action=exit` for normalized exits.
 
-Для каждого запуска `node` равен глобальному номеру входной записи. `link` принимает значения `root`, `guid`, `pid` или `orphan`. При явном неизвестном GUID родителя подстановка по PID не выполняется. Завершение удаляет живой экземпляр. Повторный запуск с тем же PID создаёт другой узел. Родители, появившиеся позже, не восстанавливаются задним числом.
+Each launch node uses its global row ID. Link types include root, guid, pid and orphan. PID reuse does not rewrite previous edges.
 
-Передавайте один сегмент загрузки ОС на хост. При отсутствии хоста используется общее пустое имя. События без времени можно читать в порядке входа. Для обязательного времени задайте `--time`. Убывание известных времён вызывает ошибку. `--where` выполняется до построения дерева и может исключить нужного родителя.
+Supply one boot segment per host. Missing host values share a namespace. Filtering can remove parents. Choose a consistent time field.
 
-Форматы NDJSON, JSON и HTML передают связи в порядке поступления. `-f tree` сохраняет подписи узлов до конца потока и обходит дерево в глубину. `?` означает неизвестного родителя. Отступ ограничен 64 уровнями, дальше остаются номера родителя и потомка.
+NDJSON, JSON and HTML return links in arrival order. `-f tree` buffers a text outline with ? for missing parents.
 
-## Выход и диагностика
+## Output and diagnostics
 
-- [Форматы BloodDB](blooddb.md) включают `-f blooddb` для импорта документов и `-f blooddb-batch` для потока операций. Доступны для детектов и корреляций. Для `correlate` задайте `--rule-id`, чтобы сохранить один ID правила при изменении его условий.
-- `--stats` показывает `native_evtx_files` и `evtx_worker_limit` для локального декодера EVTX. Второе поле указывает верхнюю границу параллелизма разбора блоков. Фактическое число занятых потоков зависит от файла. `adapter_files` считает файлы через PyArrow. `late` и `reorder_peak` появляются с `--watermark`, `suppressed` с `--cooldown`. При отбрасывании запоздалых событий сводка печатается автоматически.
+- [BloodDB formats](blooddb.md) support document import and batch put operations. Use `--rule-id` for ad hoc correlations.
+- Stats include native EVTX file and worker counts, adapter files, late rows, reorder peak and cooldown suppressions when applicable.
 
-- `-f ndjson` пишет по одному объекту на строку. `-f json` формирует массив. `-f html` создаёт автономный отчёт без скриптов и сетевых запросов, с полным JSON под каждой записью. Для больших отчётов полезен `--limit`.
-- `--with-source` для scan и одиночных совпадений Sigma и VRL выдаёт `source.path`, `source.record` и `source.row` рядом с полем `event`. Все позиции начинаются с единицы. В построчном тексте record — номер строки файла с учётом пустых строк. В CSV это номер записи без заголовка, в JSON — позиция объекта, в бинарных форматах — порядок выдачи декодером. `row` отсчитывается сквозь все файлы до фильтрации, с учётом пропущенных неверных записей, без пустых текстовых строк.
-- `-o PATH` по завершении публикует временный файл через жёсткую ссылку в том же каталоге. Файловая система должна поддерживать hard links. Файл создаётся с правами не шире 0600. Перезаписи нет. В stdout данные поступают сразу, поэтому при ошибке там уже может остаться часть выдачи. Всегда проверяйте код возврата.
-- `--skip-invalid` пропускает неверные построчные записи, некоторые ошибки времени и строки CSV с неверным UTF-8 или количеством полей. Для VRL так же обрабатываются ошибки исполнения и превышение размера результата одного преобразования. Структурные ошибки CSV и JSON, превышение размера входной записи или буфера выдачи, ошибки декодера и нарушение временного порядка остаются фатальными.
-- `--stats` выдаёт в stderr JSON со счётчиками `rows`, `matched`, `invalid`, `unkeyed`, `emitted` и `detections`. Для дерева есть `orphans`, `pid_reuse` и `exits`, для декодеров `native_parquet_files` и `adapter_files`. `batches` и `max_partitions` отражают разбиение работы. Число частей не измеряет количество одновременно занятых ядер. Если есть пропущенные неверные записи или пустые ключи корреляции, статистика печатается и без флага.
-- Коды завершения — `0` при успехе, `1` для ошибок системного ввода-вывода и `2` для ошибок параметров, несовместимых правил, декодирования и превышения ограничений. Ошибка дочернего декодера также возвращает `2`. Для `sigma-check` формат диагностики описан в [справке Sigma](sigma.md).
+- NDJSON writes one record per line. JSON writes an array. HTML produces a standalone report. `--limit` still validates remaining input.
+- `--with-source` wraps scan, Sigma or VRL hits with source.path, local record and global row. Row numbering precedes filtering.
+- `-o PATH` publishes a completed file without overwriting existing files. A failed stdout stream may be partial.
+- `--skip-invalid` skips malformed line records, invalid event times and VRL row errors. Structural failures remain fatal.
+- `--stats` writes JSON to stderr with rows, matched, invalid, emitted, detections, partitions and mode-specific counters.
+- Exit 0 means success, 1 means system I/O failure and 2 means invalid input, options or execution failure. Rejected Sigma files also produce exit 2.

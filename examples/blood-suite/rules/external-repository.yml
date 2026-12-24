@@ -1,0 +1,13 @@
+title: Model BOM references code in another repository
+id: 6b793690-d925-4512-82e5-2d665ba2af6a
+status: test
+description: Require independent review of the referenced repository and revision.
+logsource:
+  product: blood_triage
+detection:
+  selection:
+    schema: blood-triage/bom/v1
+    external_code.1.id: model.external_code
+    external_code.1.level: warning
+  condition: selection
+level: high

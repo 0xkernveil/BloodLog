@@ -1,8 +1,8 @@
-# Sigma и временные корреляции
+# Sigma and temporal correlations
 
-BloodLog компилирует поддерживаемое подмножество [Sigma Rules](https://sigmahq.io/sigma-specification/specification/sigma-rules-specification.html) в собственные предикаты. Успешная компиляция показывает, что движок принял структуру правила. Семантику конкретного правила проверяйте на его исходных событиях и отрицательных контролях.
+BloodLog compiles a subset of [Sigma Rules](https://sigmahq.io/sigma-specification/) locally. Check rule compatibility separately from detection quality.
 
-## Проверить правила до запуска
+## Validate rules before use
 
 ```sh
 ./bloodlog sigma-check examples/rules
@@ -11,53 +11,53 @@ BloodLog компилирует поддерживаемое подмножес�
   -s timestamp,host,User,Image --stats examples/processes.ndjson
 ```
 
-`-r` или `--rule` можно повторять. Для каждого каталога BloodLog рекурсивно собирает `.yml` и `.yaml` и сортирует пути. Символические ссылки внутри каталога пропускаются. Явно переданный файл может иметь любое расширение. Поддержано несколько YAML-документов с базовыми правилами в одном файле. Повторно переданное правило проверяется повторно.
+Repeat `-r` or `--rule` for multiple paths. Directory walks include sorted .yml and .yaml descendants and skip links.
 
-Обычный `sigma-check` выводит в stdout по объекту `{"file":…,"error":…}` на каждый отклонённый файл. В stderr идёт одна сводка с полями `files`, `compiled_rules` и `rejected_files`. Код 2 означает, что есть отклонённые файлы. Вариант `sigma-check --correlation WINDOW BASE ...` сразу разрешает ссылки между правилами и выдаёт число загруженных правил и корреляций. Для ошибки связывания возвращается объяснение в stderr. `sigma` прекращает запуск при первом несовместимом правиле.
+Ordinary `sigma-check` emits per-file rejection objects on stdout and files, compiled_rules and rejected_files totals on stderr. A rejected file fails the check. Run `sigma` separately for runtime results.
 
-## Как принимается решение
+## Matching
 
-Поля правила `title`, `logsource` и `detection.condition` обязательны. `id`, `name` и `level` берутся из YAML, если заданы. Заголовок и ID не участвуют в проверке события. Результат содержит ID, заголовок, уровень, отметку `source_verified` и `event` с полным событием или проекцией. `--with-source` добавляет путь и номер исходной записи. Порядок вывода идёт по событиям, затем по правилам.
+Supply title, logsource and detection.condition. Set a stable id or name and level for downstream consumers. Hits include the event and source_verified. Request positions with `--with-source`.
 
-1. Общий `--where` и диапазон времени ограничивают поток до Sigma.
-2. Указанные в правиле `logsource.product`, `logsource.service` и `logsource.category` сверяются без учёта регистра. Явное противоречие исключает правило. Если нужных меток нет, результат помечается `source_verified:false`. При `--strict-source` такие кандидаты исключаются. Пустой `logsource: {}` нельзя верифицировать.
-3. Внутри карты поля связаны через AND, список карт означает OR. Список значений означает OR, модификатор `all` требует каждое значение. Ключевые слова проверяются по отдельным декодированным скалярам, имена полей и JSON-разметка не участвуют.
-4. Условие поддерживает ссылки по имени, `not`, `and`, `or`, скобки, `1 of them`, `all of them` и выборки по префиксу вроде `1 of filter_*`. Имена, начинающиеся с `_`, пропускаются в множественных ссылках.
-5. Счётчик `matched` учитывает подходящие события один раз, `detections` учитывает каждую пару «событие и правило», а `emitted` отражает число фактически выведенных результатов.
+1. Global filters and time bounds restrict events before Sigma.
+2. Source product, service and category must agree where present. Missing metadata may yield `source_verified:false`. Use `--strict-source` to require it. An empty logsource imposes no source requirements.
+3. Fields in a mapping are conjunctive. Lists of mappings are alternatives. Lists of values are alternatives unless modified by `all`.
+4. Conditions support named selections, not, and, or, parentheses and selectors like `1 of them`, `all of them` and `1 of filter_*`.
+5. `matched` counts events once, `detections` counts hits and `emitted` records output after limits.
 
-### Отбор кандидатов
+### Candidate selection
 
-При нескольких правилах `--sigma-mode auto` группирует правила по `logsource` и использует точный `EventID`, если он необходим для совпадения. Массив `EventID` допускает несколько значений, поэтому для него рассматриваются все подходящие правила источника. Для масок, регулярных выражений и сравнений по строкам дополнительно используются обязательные фрагменты. Отрицание сбрасывает такое требование, а для `or` нужно обосновать отбор для обеих ветвей. Прошедшие отбор правила проверяются полностью в исходном порядке.
+`--sigma-mode auto` groups source profiles and uses EventID and required literal indexes. An optional condition cannot safely exclude a rule. Full predicates decide the surviving candidates.
 
-`--sigma-mode linear` позволяет повторить обычный поиск без этих индексов. Общий кэш полей и маршрутизация по меткам источника сохраняются. Оба режима относятся к отдельным детектам. При `--correlation` проверяется явный список связанных правил.
+Use `--sigma-mode linear` as a reference for ordinary scans. Mode selection does not apply to `--correlation`.
 
-`--stats` показывает число профилей `sigma_profiles`, количество правил с ограничением `sigma_eventid_rules` или `sigma_literal_rules`, число кандидатов после маршрутизации `sigma_candidates` и сколько из них исключили по обязательным фрагментам `sigma_pruned`. Последние два счётчика считают пары события и правила. Для сравнения алгоритмов используйте одинаковые правила, параметры и порядок входов. [Проверка на SigmaHQ](../bench/sigma_throughput.py) сравнивает хеши всей упорядоченной выдачи.
+Inspect `sigma_profiles`, `sigma_eventid_rules`, `sigma_literal_rules`, `sigma_candidates` and `sigma_pruned` with `--stats`.
 
-### Модификаторы
+### Modifiers
 
-Поддержаны обычные строковые значения, маски `*` и `?` с обратным экранированием, `contains`, `startswith`, `endswith`, `all`, `cased`, `re` с флагами `i`, `m`, `s`, `windash`, `exists`, `neq`, `gt`, `gte`, `lt`, `lte`, `cidr` и сравнение скаляров через `fieldref`. Строковые значения по умолчанию нечувствительны к регистру. Для регулярных выражений регистр задаётся флагом.
+Strings default to case-insensitive comparison. Supported constructs include escaped wildcards * and ?, contains, startswith, endswith, all, cased, re with i/m/s, windash, exists, neq, gt, gte, lt, lte, cidr and scalar fieldref.
 
-- `null` обозначает явный JSON null, отсутствие поля проверяется через `exists: false`. Отрицание выборки может сработать и при пропущенном поле. На неполной телеметрии проверяйте присутствие всех значимых полей отдельно.
-- `base64|contains` и `base64offset|contains` работают с буквальным текстом. Перед кодированием разрешается `wide` или `utf16le`. Преобразование смещений использует три выравнивания и требует минимум три байта.
-- `expand` принимает единственный маркер `%name%` вместо значения. Передавайте одну или несколько буквальных строк с помощью `--define name=VALUE`. Повторные значения объединяются через OR. Переменные окружения не читаются. При отсутствии значения правило отклоняется. Не передавайте секреты в аргументах процесса.
-- Есть ограничения на сочетания модификаторов. Внешние конвейеры pySigma, трансформации таксономии, фильтры отдельными документами, старый `timeframe`, произвольные агрегаты и все возможности диалектов регулярных выражений не реализованы. [Полная спецификация модификаторов](https://sigmahq.io/sigma-specification/specification/sigma-appendix-modifiers.html) шире.
+- Null means explicit JSON null. Check absence with `exists: false`.
+- `base64|contains` and `base64offset|contains` use literal text. Apply wide or utf16le before encoding when appropriate.
+- Use one `%name%` placeholder with expand and bind the literal via `--define name=VALUE`.
+- Combinations are restricted. External processing pipelines and legacy timeframe expressions require separate handling. Check compiler diagnostics.
 
-## Исходные поля Windows
+## Windows fields
 
-Декодер EVTX оставляет исходное дерево по пути `Event`. `EventData` переносится на верхний уровень. Стандартные поля включают `EventID`, `EventRecordID`, `Channel`, `Computer`, `host` и `timestamp`. Продукт, служба и известные категории выводятся из канала, Event ID и при необходимости EventType независимо от выбранного правила.
+EVTX preserves the original Event tree, exposes EventData and promotes EventID, EventRecordID, Channel, Computer, host and timestamp.
 
-| Источник | Пример нормализации |
+| Source | Normalization examples |
 |---|---|
-| Security 4688 | `NewProcessName → Image`, `ParentProcessName → ParentImage`, `ProcessId → ParentProcessId`, `SubjectUserName → User`. Для дерева новый PID берётся из `NewProcessId` |
-| Sysmon 1 и 5 | `process_creation` и `process_termination` |
-| Sysmon 12–14 | Специальная операция и общая категория `registry_event` могут одновременно присутствовать в массиве `logsource.category` |
-| PowerShell Operational 4103 и 4104 | `ps_module` и `ps_script` |
-| Windows Defender | Параллельные имена без пробелов, например `New Value` и `NewValue` |
-| WMI Activity | Дочерние поля объектов `UserData`, в том числе `Operation` |
+| Security 4688 | NewProcessName → Image, ParentProcessName → ParentImage, ProcessId → ParentProcessId, SubjectUserName → User. Tree uses NewProcessId |
+| Sysmon 1 and 5 | process_creation and process_termination |
+| Sysmon 12–14 | Specific operation and registry_event categories can coexist |
+| PowerShell Operational 4103 and 4104 | ps_module and ps_script |
+| Windows Defender | Space-free aliases such as New Value → NewValue |
+| WMI Activity | UserData children including Operation |
 
-Остальные соответствия перечислены в [декодере](../evtx/src/windows.rs). Автоматическая разметка относится к EVTX. Для внешнего NDJSON, CSV, Syslog и auditd необходимо отдельно проверить имена полей и передать нужные метки источника. Строгий режим не подтверждает полноту телеметрии.
+See the [decoder](../evtx/src/) for remaining mappings. Inspect a representative event before relying on aliases.
 
-## Временные окна
+## Temporal windows
 
 ```sh
 ./bloodlog correlate --where 'event=failure' --by host,user --threshold 3 \
@@ -71,7 +71,7 @@ BloodLog компилирует поддерживаемое подмножес�
   --correlation examples/correlation/sequence.yml examples/auth.ndjson
 ```
 
-По умолчанию поток подходящих событий должен быть упорядочен по времени, в том числе на границах файлов. Убывание времени останавливает запрос. Границы окна включены. При равном времени важен порядок входа. Пропущенные, пустые, составные и null-ключи исключаются и попадают в `unkeyed`. Число и строка в составе ключа различаются. Ключи не приводятся к единому регистру.
+Matching observations normally require nondecreasing times. Missing or null group fields increment `unkeyed`.
 
 ```sh
 ./bloodlog correlate --where 'event=failure' --by user --threshold 3 \
@@ -81,22 +81,22 @@ BloodLog компилирует поддерживаемое подмножес�
   examples/correlation/auth.yml examples/correlation/export.yml
 ```
 
-`--watermark 5s` удерживает в памяти наблюдения между максимумом времени и границей `максимум − 5с`. Максимум общий для всех ключей и всех файлов. Его двигают только подходящие наблюдения с корректными временем и полями. На самой границе запись принимается. Более ранняя вызывает ошибку даже с `--skip-invalid`. Опция `--late drop` позволяет отбросить её с учётом в `late`. При завершении входа буфер выдаётся по времени с разрешением равенства по `row`. Таким образом, `first_row` может быть больше `last_row`.
+`--watermark 5s` admits times down to the maximum seen minus five seconds. Older observations fail unless `--late drop` is explicit. Check late counts. Equal timestamps use source row order, and first_row and last_row keep their original positions.
 
-`--max-reorder` ограничивает число отложенных наблюдений, по умолчанию 100 000, максимум 1 000 000. Дополнительно действует бюджет 64 МиБ. Пиковое число наблюдений доступно как `reorder_peak`. Для активной истории окна отдельно действуют `--max-pending`, `--max-keys` и [ограничения состояния](architecture.md#что-определяет-расход-памяти). Переполнение любого лимита вызывает ошибку, в том числе при `--late drop`.
+`--max-reorder` defaults to 100,000 observations plus a 64 MiB limit. Inspect reorder_peak. Window observations and keys have separate max-pending and max-keys limits. Late-drop policy never bypasses memory limits.
 
-`--threshold N` даёт сигнал на **каждом** событии, для которого в скользящем окне есть не менее N совпадений, включая текущее. `--first` и `--then` выбирают ближайшее предшествующее совпадение для каждого завершающего события. Одно событие не может образовать пару с собой. Начальное событие может участвовать в нескольких парах. `--within` принимает положительное целое и единицы `ms`, `s`, `m`, `h` или `d`.
+`--threshold N` fires at each qualifying event. Sequence mode pairs `--first` and `--then` within the inclusive span. Durations support ms, s, m, h and d.
 
-При `--cooldown 10s` после срабатывания порога следующие десять секунд для того же ключа продолжают пополнять окно без повторного сигнала. Срок считается по времени событий от последнего срабатывания и не продлевается при подавлении. На границе снова можно выдать сигнал. Из 1 000 одновременных записей одного ключа при пороге 3 без ограничения получаются 998 сигналов. С ограничением получается один и `suppressed=997`. `--limit` отдельно ограничивает вывод. Период подавления может быть длиннее окна.
+`--cooldown 10s` suppresses repeat threshold hits per key for ten seconds after emission. Suppression does not slide the deadline. Check suppressed separately from output limits.
 
-Подмножество [Sigma Correlation Rules](https://sigmahq.io/sigma-specification/specification/sigma-correlation-rules-specification.html) задаётся отдельным документом `--correlation`. В нём поддержаны `group-by`, `timespan` в секундах, минутах, часах или днях и ссылки на базовые правила по `id` или `name`.
+A separate `--correlation` document implements a subset of [Sigma Correlation Rules](https://sigmahq.io/sigma-specification/specification/sigma-correlation-rules-specification.html). Use group-by, timespan in seconds through days, and base rules referenced by ID or name.
 
-- [event_count](../examples/correlation/count.yml) принимает `gt` или `gte`. Если на одном событии сработало несколько указанных правил, оно учитывается один раз.
-- [value_count](../examples/correlation/distinct.yml) использует одно поле `condition.field` и `gt` или `gte`. Например, `group-by: [user]` и `condition: {field: host, gte: 3}` отслеживают пользователя на трёх и более разных хостах. Повтор значения остаётся в очереди до собственного истечения. `count` обозначает число разных значений, `first_row` — самое раннее остающееся наблюдение. Для значения применяются те же правила, что для ключа группы. Оба счётных режима поддерживают `--cooldown`.
-- `temporal_ordered` принимает от 2 до 256 разных правил без `condition`. Для [пары](../examples/correlation/sequence.yml) и [длинной цепочки](../examples/correlation/chain.yml) каждое завершающее событие даёт максимум один сигнал. Используются ближайшие предыдущие шаги, по одной отдельной записи на позицию. Для трёх и более шагов `rows` перечисляет все исходные номера. `source_verified` требует подтверждённого источника каждого шага. Подавление повторов для последовательностей не применяется.
-- Результат содержит `group`, `first_row`, `last_row`, `count`, `start`, `end` и `elapsed_ns`. Для YAML добавляются метаданные корреляции и `source_verified`. В режиме с YAML выдаются только совпадения окна. Неоднозначные ссылки, цепочки корреляций, `aliases`, `generate: true` и иные типы окон отклоняются.
-- Номера краёв окна позволяют найти свидетельства в повторном `scan --with-source` с теми же входами в том же порядке. Для порогового правила между краями могут находиться события других групп.
+- [event_count](../examples/correlation/count.yml) accepts gt or gte.
+- [value_count](../examples/correlation/distinct.yml) counts distinct values of condition.field within each sliding group. Repeated values remain active until their final occurrence expires. Use gt or gte and optionally cooldown.
+- temporal_ordered accepts 2 to 256 distinct rules and retains ordered evidence rows and source verification.
+- Results include group, first_row, last_row, count, start, end, elapsed_ns and source verification where applicable. Aliases and generate:true are unsupported.
+- Recover evidence by replaying the same input with `scan --with-source`.
 
-## Проверки на внешних данных
+## External validation
 
-В [основном каталоге SigmaHQ](https://github.com/SigmaHQ/sigma/tree/7e5653f48a85fd2e12f79f2ead7451776e49dce0/rules) компилятор принял 3 163 файла. В отдельной проверке 447 правил прошли свои 447 EVTX-примеров со строгой проверкой источника. Соответствующие [данные регрессий](https://github.com/SigmaHQ/sigma/tree/7e5653f48a85fd2e12f79f2ead7451776e49dce0/regression_data) покрывают только часть правил. В двух дополнительных каталогах прошли ещё 27 EVTX-примеров. В [методике](../bench/README.md) указаны ревизия, условия для точных счётчиков, подстановки и границы доказательств.
+Historical [SigmaHQ rules](https://github.com/SigmaHQ/sigma/tree/7e5653f48a85fd2e12f79f2ead7451776e49dce0/rules) compiled in 3,163 files. Only 447 had corresponding strict-source EVTX tests in the main directory. All 447 passed, plus 27 additional cases. See [method and limits](../bench/README.md).

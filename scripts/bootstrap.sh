@@ -2,15 +2,19 @@
 # Install the pinned, checksum-verified compiler under this checkout only.
 set -eu
 cd "$(dirname "$0")/.."
-version=0.0.19
+version=0.0.22
+if [ "${1:-$version}" != "$version" ]; then
+  echo "Expected the pinned Blood version $version" >&2
+  exit 1
+fi
 case "$(uname -sm)" in
-  'Darwin arm64') host=macos-arm64; digest=7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128 ;;
-  'Linux x86_64') host=linux-x86_64; digest=1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8 ;;
-  'Linux aarch64') host=linux-arm64; digest=248d179c4d42c238a05ab8508b5de2c9ee32782290532274e8056393e46d1e90 ;;
+  'Darwin arm64') host=macos-arm64; digest=c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4 ;;
+  'Linux x86_64') host=linux-x86_64; digest=f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b ;;
+  'Linux aarch64') host=linux-arm64; digest=2a40114ff137097ea3910351f8859762712af567d5d4387ccf92ed15071da468 ;;
   *) echo 'No pinned Blood release for this host.' >&2; exit 1 ;;
 esac
 mkdir -p .local
-if [ ! -x .local/toolchain/blood ]; then
+if [ ! -s .local/toolchain/std-store/sysroot.k2 ] || ! .local/toolchain/blood --version 2>/dev/null | grep -Fq "blood $version "; then
   archive=blood-$version-$host.tar.gz
   tmp=$(mktemp -d .local/install.XXXXXXXX)
   trap 'rm -rf "$tmp"' EXIT
@@ -23,7 +27,10 @@ if [ ! -x .local/toolchain/blood ]; then
   mkdir "$tmp/toolchain"
   tar xzf "$tmp/$archive" -C "$tmp/toolchain"
   test -x "$tmp/toolchain/blood" && test -s "$tmp/toolchain/std-store/sysroot.k2"
-  test ! -e .local/toolchain
+  if [ -e .local/toolchain ]; then
+    backup=$(mktemp -d .local/previous.XXXXXXXX)
+    mv .local/toolchain "$backup/"
+  fi
   mv "$tmp/toolchain" .local/toolchain
 fi
 .local/toolchain/blood --version

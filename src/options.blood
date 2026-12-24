@@ -4,7 +4,7 @@ namespace bloodlog
 priv enum Input { Lines, Json, Csv, Raw, Syslog, Audit, AuditEvent, Parquet, Evtx }
 
 @derive(Copy, Eq)
-priv enum Output { Lines, Json, Html, Tree, BloodDb, BloodDbBatch }
+priv enum Output { Lines, Text, Json, Html, Tree, BloodDb, BloodDbBatch }
 
 @derive(Copy, Eq)
 priv enum Action { Scan, Count, Group, Sigma, VrlRules, Correlate, Tree }
@@ -13,6 +13,10 @@ priv struct Plan {
     priv action: Action = .Scan
     priv output: Output = .Lines
     priv sql: bool = false
+    priv timeline: bool = false
+    priv sql_distinct: Option<Field> = .None
+    priv include_count: bool = false
+    priv max_distinct: u64 = 100000
     priv rank: Rank = .Input
     priv destination: str = ""
     priv input: str = "auto"
@@ -103,6 +107,11 @@ priv fn options(args: Vec<str>) -> Plan fails { Problem } {
     let i: u64 = 0
     if args.len() > 0 {
         if args[0] == "scan" { i = 1 }
+        if args[0] == "timeline" {
+            p.timeline = true
+            p.output = .Text
+            i = 1
+        }
         if args[0] == "query" {
             i = 1
             sql(mut p, argument(args, mut i)?)?
@@ -199,7 +208,13 @@ priv fn options(args: Vec<str>) -> Plan fails { Problem } {
                 if p.window_file.is_empty() { fail Problem { message: "missing Sigma correlation file" } }
             }
             "--time" => p.time_key = .Some(field(argument(args, mut i)?)?)
-            "--bucket" => p.bucket = duration(argument(args, mut i)?)?
+            "--bucket" => {
+                let size = argument(args, mut i)?
+                if p.timeline && size != "1m" && size != "5m" && size != "15m" && size != "1h" && size != "1d" {
+                    fail Problem { message: "unsupported timeline bucket '$size'" }
+                }
+                p.bucket = duration(size)?
+            }
             "--since" | "--until" => {
                 let t = timestamp(argument(args, mut i)?) ?? fail Problem { message: "invalid time for $arg" }
                 if arg == "--since" { p.since = .Some(t) } else { p.until = .Some(t) }
@@ -237,6 +252,7 @@ priv fn options(args: Vec<str>) -> Plan fails { Problem } {
                 p.rank = .Desc
             }
             "--limit" => p.limit = positive(argument(args, mut i)?, arg, std.u64.MAX)?
+            "--max-distinct" => p.max_distinct = positive(argument(args, mut i)?, arg, 10000000)?
             "--max-keys" => p.max_keys = positive(argument(args, mut i)?, arg, 10000000)?
             "--input" => p.input = argument(args, mut i)?
             "--audit-mode" => {
@@ -262,6 +278,7 @@ priv fn options(args: Vec<str>) -> Plan fails { Problem } {
             "--format" => {
                 let name = argument(args, mut i)?
                 p.output = match name {
+                    "text" => .Text
                     "json" => .Json
                     "html" => .Html
                     "tree" => .Tree
@@ -277,12 +294,26 @@ priv fn options(args: Vec<str>) -> Plan fails { Problem } {
             _ => fail Problem { message: "unknown option '$arg' (see --help)" }
         }
     }
+    if seen.contains("--max-distinct") && p.sql_distinct.is_none() {
+        fail Problem { message: "--max-distinct requires count(DISTINCT field)" }
+    }
+    if p.timeline {
+        if p.bucket == 0 {
+            fail Problem { message: "timeline requires --bucket 1m, 5m, 15m, 1h or 1d" }
+        }
+        if p.output != .Text && p.output != .Lines && p.output != .Json {
+            fail Problem { message: "timeline requires text, json or ndjson" }
+        }
+        if p.groups.len() > 1 || p.rank != .Input || seen.contains("--count") {
+            fail Problem { message: "timeline accepts one group field and emits chronological buckets" }
+        }
+    } else if p.output == .Text { fail Problem { message: "--format text requires timeline" } }
     if p.bucket > 0 {
         if p.action != .Scan && p.action != .Count && p.action != .Group {
             fail Problem { message: "--bucket requires scan or count" }
         }
         for key in p.groups {
-            if key.name == "bucket" { fail Problem { message: "'bucket' is reserved for the time interval" } }
+            if !p.timeline && key.name == "bucket" { fail Problem { message: "'bucket' is reserved for the time interval" } }
         }
         p.action = .Group
     }

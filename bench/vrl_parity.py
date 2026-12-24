@@ -35,7 +35,7 @@ def cases():
     yield "remap-filter", login, [auth], (DEMO / "failures.vrl").read_text(), "UTC"
     yield "windows-envelope", list(map(json.loads, (DEMO / "process.ndjson").read_text().splitlines())), [
         (DEMO / "process.vrl").read_text()], None, "UTC"
-    yield "regex", [{"message": f"user={name} code={code}"} for name in ("eve", "Mia", "Иван")
+    yield "regex", [{"message": f"user={name} code={code}"} for name in ("eve", "Mia", "René")
                     for code in (200, 201, 404, 503)], [r'''
         m = parse_regex!(.message, r'^user=(?P<user>\S+) code=(?P<code>\d+)$')
         .name = downcase!(m.user)
@@ -71,7 +71,7 @@ def cases():
         """. = parse_grok!(.message, "%{WORD:label} %{INT:n}")"""], None, "UTC"
     yield "read-only", [{"id": i, "pass": i % 3 == 0, "data": {"kind": "auth" if i % 5 else "skip"}}
                         for i in range(5000)], [], '.pass == true && .data.kind == "auth"', "UTC"
-    values = [None, False, True, 1, 1.0, 0, -7, [1], "1", "Боб", {"a": "x"}]
+    values = [None, False, True, 1, 1.0, 0, -7, [1], "1", "Zoë", {"a": "x"}]
     typed = [{"id": i, "n.x": True, "n": {"x": v}, "v": v} for i, v in enumerate(values)] + [
         {"id": 11, "n.x": True}, {"id": 12, "v": 1, "n": []}]
     yield "typed-null", typed, [], '(.v == null && exists(.v)) || .n.x == 1 || !exists(.n.x)', "UTC"

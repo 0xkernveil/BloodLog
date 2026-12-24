@@ -22,7 +22,18 @@ priv fn epoch_ns(s: str) -> Option<i64> {
 }
 
 priv fn timestamp(s: str) -> Option<i64> {
-    if s.len() >= 20 {
+    if s.starts_with("-") {
+        let value = epoch_ns(s[1..s.len()]) ?? return .None
+        return .Some(0 - value)
+    }
+    if s.len() >= 10 && s.byte(4) == '-' && s.byte(7) == '-' {
+        // ISO calendar dates and local date-times use UTC, independent of host settings.
+        if s.len() == 10 { return timestamp("${s}T00:00:00Z") }
+        if s.len() < 19 || !s.is_char_boundary(19) { return .None }
+        let zone = s[19..s.len()]
+        if !zone.contains("+") && !zone.contains("-") && !zone.ends_with("Z") && !zone.ends_with("z") {
+            return timestamp("${s}Z")
+        }
         let parsed = std.time.parse_rfc3339(s) ?? return .None
         return .Some(parsed.ns)
     }

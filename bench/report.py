@@ -7,8 +7,8 @@ from pathlib import Path
 import statistics
 
 RESULTS = Path(__file__).resolve().parent / "results"
-NAMES = {"bloodlog-4": ("BloodLog", "4 части"), "bloodlog-1": ("BloodLog", "1 часть"),
-         "duckdb": ("DuckDB", "4 потока"), "polars": ("Polars", "4 потока"), "jq": ("jq", "1 процесс")}
+NAMES = {"bloodlog-4": ("BloodLog", "4 partitions"), "bloodlog-1": ("BloodLog", "1 partition"),
+         "duckdb": ("DuckDB", "4 threads"), "polars": ("Polars", "4 threads"), "jq": ("jq", "1 process")}
 
 
 def load(name):
@@ -16,7 +16,7 @@ def load(name):
 
 
 def num(value, digits=0):
-    return f"{value:,.{digits}f}".replace(",", " ").replace(".", ",")
+    return f"{value:,.{digits}f}".replace(",", " ")
 
 
 def pair(key, workload, result):
@@ -24,8 +24,8 @@ def pair(key, workload, result):
     ms = statistics.median(result["samples_seconds"]) * 1000
     if abs(ms - result["median_ms"]) > 0.001 or speed > 4000:
         raise ValueError(f"review chart scale or timing for {key}")
-    kind = "Подсчёт" if workload == "a" else "Группировка"
-    return f'''<div class="bar {workload}" role="img" aria-label="{kind}, {num(speed, 1)} МиБ/с, {num(ms, 2)} мс">
+    kind = "Count" if workload == "a" else "Group"
+    return f'''<div class="bar {workload}" role="img" aria-label="{kind}, {num(speed, 1)} MiB/s, {num(ms, 2)} ms">
       <span class="meter"><i style="width:{speed/40:.4f}%"></i></span>
       <span>{num(speed)}</span><span>{num(ms, 1)}</span></div>'''
 
@@ -37,14 +37,14 @@ def chart(count, group):
         b = pair(key, "b", group["results"][key])
         rows.append(f'<div class="line"><div class="engine">{title}<small>{threads}</small></div>'
                     f'<div class="pair">{a}{b}</div></div>')
-    return f'''<section aria-label="Сравнение пропускной способности">
-      <div class="legend"><span class="a"><i></i>Подсчёт</span><span class="b"><i></i>Группировка</span>
-      <span class="meta">Медиана 5 прогонов · 1 млн строк NDJSON</span></div>
-      <div class="line names"><span>Движок</span><div class="bar"><span class="scale"><span>0</span>
-      <span>2 000</span><span>4 000</span></span><span>МиБ/с</span><span>мс</span></div></div>
+    return f'''<section aria-label="Throughput comparison">
+      <div class="legend"><span class="a"><i></i>Count</span><span class="b"><i></i>Group</span>
+      <span class="meta">Median of five runs · 1 million NDJSON rows</span></div>
+      <div class="line names"><span>Engine</span><div class="bar"><span class="scale"><span>0</span>
+      <span>2 000</span><span>4 000</span></span><span>MiB/s</span><span>ms</span></div></div>
       {''.join(rows)}
-      <p class="note">Apple M4 · 16 ГиБ RAM · прогретый файл. Полосы показывают МиБ/с, длиннее — быстрее.
-      Для <b>ripgrep</b> поиск подстроки занял {num(count["results"]["rg-literal"]["median_ms"], 1)} мс без разбора JSON.</p>
+      <p class="note">Apple M4 · 16 GiB RAM · warm file. Longer bars indicate higher throughput.
+      <b>ripgrep</b> took {num(count["results"]["rg-literal"]["median_ms"], 1)} ms for literal matching without parsing JSON.</p>
     </section>'''
 
 
@@ -124,37 +124,37 @@ def detailed(count, group, large):
         for label, src in (("A", count), ("B", group)):
             row = "".join(f"<td>{num(s * 1000, 3)}</td>" for s in src["results"][key]["samples_seconds"])
             timing.append(f"<tr><td>{name} · {threads} · {label}</td>{row}</tr>")
-    return f'''<header><div class="overline"><span><b>Blood</b>Log / 0.1.0-dev</span><span>23 декабря 2026</span></div>
-       <h1>Два запроса к миллиону событий</h1>
-       <p>На этом файле быстрее всего посчитал события BloodLog с параметром <code>-j 4</code>.
-          В запросе с двумя условиями и группировкой по хосту лидировал DuckDB.</p></header>
+    return f'''<header><div class="overline"><span><b>Blood</b>Log / 0.1.0-dev</span><span>23 December 2026</span></div>
+       <h1>Two queries over a million events</h1>
+       <p>BloodLog with <code>-j 4</code> led the count on this input.
+          DuckDB led the filtered grouping by host.</p></header>
        {chart(count, group)}
        <div class="tests">
-       <article><h3>Файл 17 ГиБ при 16 ГиБ RAM</h3><strong>{num(large["seconds"], 2)} с</strong>
-       <p>{num(large["rows"])} строк и {num(large["matches"])} совпадений. Пиковый RSS процесса — {num(large["max_rss_bytes"]/2**20, 2)} МиБ.
-       Один проход с фильтром по Event ID. Вход составлен из повторений блока 1 МиБ.</p></article>
-       <article><h3>Положительные проверки SigmaHQ на EVTX</h3><strong>{passed} из {cases}</strong>
-       <p>444 примера с точным числом совпадений и 30 с проверкой наличия. Всего скомпилировано {num(compiled)} правил.
-       Для двух правил задана тестовая подстановка. Доля ложных срабатываний не измерялась.</p></article></div>
-       <h2>Как проводилась проверка</h2>
-       <p><b>A · Подсчёт.</b> Фильтр <code>event_id=4688</code> вернул {num(count["matches"])} событий.</p>
-       <p><b>B · Группировка.</b> Вместе с условием <code>pid&gt;=10000</code> осталось {num(group["matches"])} событий в {len(group["groups"])} группах по хосту.
-       Проверены и общий результат, и каждая группа.</p>
-       <p>Размер NDJSON — {num(count["input_bytes"])} байт. Перед замерами каждый инструмент сделал один прогрев.
-       Порядок запусков перемешивался. Для BloodLog и jq в замер входит запуск процесса.
-       DuckDB и Polars вызваны через уже загруженные Python-библиотеки с указанными типами полей.</p>
-       <p>На отдельном файле из 7 событий BloodLog, Chainsaw и Hayabusa получили одинаковые частоты 6 Event ID.
-       На такой выборке сравнивалось только чтение данных.</p>
-       <details><summary>Что показал запуск всего набора Sigma</summary>
-       <p>Все {num(tests[0]["static"]["compiled_rules"])} правила основного каталога загружены одновременно.
-       В {whole["files"]} контрольных файлах число совпадений целевого правила совпало с отдельными запусками.
-       Это {whole["expected_rule_hits"]} ожидаемых совпадений на {whole["rows"]} событиях.
-       Ещё {whole["other_rule_hits"]} совпадения относятся к другим правилам. Для них нет эталонной оценки.</p>
-       <p>Набор SigmaHQ/sigma зафиксирован на ревизии <code>{tests[0]["revision"][:12]}</code>.
-       Два правила из дополнительного каталога при компиляции получили тестовое значение <code>known_cdcs=demo.invalid</code>.
-       При проверке событий EVTX подстановки не использовались.</p></details>
-       <details><summary>Все пять замеров в миллисекундах</summary><div class="scroll"><table>
-       <thead><tr><th>Запрос</th><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th></tr></thead>
+       <article><h3>17 GiB file on 16 GiB RAM</h3><strong>{num(large["seconds"], 2)} s</strong>
+       <p>{num(large["rows"])} rows and {num(large["matches"])} matches.
+       Peak child RSS was {num(large["max_rss_bytes"]/2**20, 2)} MiB.
+       One Event ID pass over repeated 1 MiB blocks.</p></article>
+       <article><h3>Positive SigmaHQ EVTX cases</h3><strong>{passed} of {cases}</strong>
+       <p>444 exact counts and 30 presence checks. {num(compiled)} rules compiled.
+       Two required a test binding. False positive rates were not measured.</p></article></div>
+       <h2>Method</h2>
+       <p><b>A · Count.</b> <code>event_id=4688</code> returned {num(count["matches"])} events.</p>
+       <p><b>B · Group.</b> Adding <code>pid&gt;=10000</code> left {num(group["matches"])} events
+       across {len(group["groups"])} hosts. Each group and the total were verified.</p>
+       <p>{num(count["input_bytes"])} NDJSON bytes. One warm-up per tool and shuffled runs.
+       BloodLog and jq include startup. DuckDB and Polars use loaded Python modules with declared types.</p>
+       <p>BloodLog, Chainsaw and Hayabusa matched all six Event ID frequencies on seven sample events.
+       This small sample tests reading only.</p>
+       <details><summary>Full Sigma pack</summary>
+       <p>Loaded all {num(tests[0]["static"]["compiled_rules"])} main rules.
+       Target counts agreed with individual runs across {whole["files"]} files,
+       with {whole["expected_rule_hits"]} expected hits in {whole["rows"]} events.
+       Another {whole["other_rule_hits"]} hits lack independent labels.</p>
+       <p>SigmaHQ/sigma revision <code>{tests[0]["revision"][:12]}</code>.
+       Two auxiliary rules compiled with <code>known_cdcs=demo.invalid</code>.
+       EVTX tests used no bindings.</p></details>
+       <details><summary>All five samples in milliseconds</summary><div class="scroll"><table>
+       <thead><tr><th>Query</th><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th></tr></thead>
        <tbody>{''.join(timing)}</tbody></table></div></details>
        <footer>macOS arm64 · Blood 0.0.19 · DuckDB {html.escape(count["versions"]["duckdb"])} · Polars {html.escape(count["versions"]["polars"])}
        · jq 1.7.1 · ripgrep 16.0.0 · Chainsaw 2.18.1 · Hayabusa 4.5.2</footer>'''
@@ -170,9 +170,9 @@ def main():
         raise ValueError("expected one build and identical comparison inputs")
     css = CSS if args.inline else CSS + STANDALONE
     content = chart(count, group) if args.inline else detailed(count, group, large)
-    print(f'''<!doctype html><html lang="ru"><head><meta charset="utf-8">
+    print(f'''<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>BloodLog · Результаты измерений</title><style>{css}</style></head>
+<title>BloodLog · Benchmark results</title><style>{css}</style></head>
 <body><main>{content}</main></body></html>''')
 
 

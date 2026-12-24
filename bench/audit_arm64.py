@@ -15,9 +15,9 @@ import subprocess
 import sys
 
 CLI = Path(__file__).resolve().parents[1] / "bloodlog"
-ENCODED = [["true", arg, "tail"] for arg in ("z" * 10111, "пример" * 954, "ABCDE " * 1800, "31" * 5200)]
+ENCODED = [["true", arg, "tail"] for arg in ("z" * 10111, "éééééé" * 954, "ABCDE " * 1800, "31" * 5200)]
 QUOTED = [["true", arg, "4142" * 950, "tail"] for arg in ("1234" * 1800, "q" * 6201)]
-ENRICHED = [["true", "C:\\", "\\", "tail", 'a"b', "arg=1", "", "пример"]]
+ENRICHED = [["true", "C:\\", "\\", "tail", 'a"b', "arg=1", "", "éééééé"]]
 
 
 def stimulus(long_argv=None):
@@ -35,7 +35,7 @@ def stimulus(long_argv=None):
         pid = os.fork()
         if not pid:
             if mode == "path":
-                os.execve("/usr/bin/echo", ["echo", "one two", "пример"], {})
+                os.execve("/usr/bin/echo", ["echo", "one two", "éééééé"], {})
             if mode == "fd":
                 os.execve(os.open("/usr/bin/echo", os.O_RDONLY), ["echo", "via fd"], {})
             try:
@@ -63,7 +63,7 @@ def check(path):
             ("c00000b7", "221", "yes"), ("c00000b7", "221", "yes"),
             ("c00000b7", "281", "yes"), ("c00000b7", "221", "no")]:
         raise AssertionError("incorrect architecture, order, syscall or status")
-    if calls[1]["argv"] != ["echo", "one two", "пример"] or calls[2]["argv"] != ["echo", "via fd"]:
+    if calls[1]["argv"] != ["echo", "one two", "éééééé"] or calls[2]["argv"] != ["echo", "via fd"]:
         raise AssertionError("decoded argv differs from the original arguments")
     if (len(tree) != 3 or metrics["orphans"] != 1 or tree[0]["parent"] is not None
             or [n["pid"] for n in tree] != [c["pid"] for c in calls[:3]]

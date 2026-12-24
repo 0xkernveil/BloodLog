@@ -36,14 +36,23 @@ priv fn sql(mut plan: Plan, query: str) fails { Problem } {
         loop {
             if at_keyword(tokens, i, "count") && at_keyword(tokens, i + 1, "(") {
                 i += 2
-                expect(tokens, mut i, "*")?
+                if at_keyword(tokens, i, "distinct") {
+                    if plan.sql_distinct.is_some() { fail Problem { message: "only one distinct aggregate is supported" } }
+                    i += 1
+                    plan.sql_distinct = .Some(field(sql_field(tokens, mut i)?)?)
+                } else {
+                    if plan.include_count { fail Problem { message: "duplicate count(*)" } }
+                    expect(tokens, mut i, "*")?
+                    plan.include_count = true
+                }
                 expect(tokens, mut i, ")")?
                 counted = true
-                break
+            } else {
+                if counted { fail Problem { message: "project keys before aggregates" } }
+                let key = sql_field(tokens, mut i)?
+                if !seen.insert(key.clone()) { fail Problem { message: "duplicate field '$key'" } }
+                fields.push(move key)
             }
-            let key = sql_field(tokens, mut i)?
-            if !seen.insert(key.clone()) { fail Problem { message: "duplicate field '$key'" } }
-            fields.push(move key)
             if !at_keyword(tokens, i, ",") { break }
             i += 1
         }
@@ -61,7 +70,10 @@ priv fn sql(mut plan: Plan, query: str) fails { Problem } {
         plan.filter = filter_tokens(tokens.slice(start, i))?
     }
     if at_keyword(tokens, i, "group") {
-        if !counted || fields.is_empty() || seen.contains("count") { fail Problem { message: "use SELECT key, count(*) ... GROUP BY key" } }
+        if !counted || fields.is_empty() { fail Problem { message: "use SELECT key, count(*) ... GROUP BY key" } }
+        if (plan.include_count && seen.contains("count")) || (plan.sql_distinct.is_some() && seen.contains("count_distinct")) {
+            fail Problem { message: "group field conflicts with aggregate output" }
+        }
         i += 1
         expect(tokens, mut i, "by")?
         plan.action = .Group
@@ -72,13 +84,13 @@ priv fn sql(mut plan: Plan, query: str) fails { Problem } {
             plan.groups.push(field(key)?)
         }
     } else if counted {
-        if !fields.is_empty() { fail Problem { message: "count(*) with fields requires GROUP BY" } }
+        if !fields.is_empty() { fail Problem { message: "a count with fields requires GROUP BY" } }
         plan.action = .Count
     } else {
         for name in fields { plan.columns.push(field(name)?) }
     }
     if at_keyword(tokens, i, "order") {
-        if plan.action != .Group { fail Problem { message: "ORDER BY requires grouped counts" } }
+        if plan.action != .Group || !plan.include_count { fail Problem { message: "ORDER BY requires grouped counts" } }
         i += 1
         expect(tokens, mut i, "by")?
         expect(tokens, mut i, "count")?
@@ -139,9 +151,54 @@ priv fn emit_groups(mut state: Reducer, p: Plan) needs { std.sys.Stdio } fails {
         let count = entry.count
         if p.sql {
             let prefix = key[0..key.len() - 1].clone()
-            emit(mut state.writer, "$prefix,\"count\":$count}")?
+            let values = aggregates(p, count, state.distinct_counts.get(key) ?? 0)
+            emit(mut state.writer, "$prefix,$values}")?
         } else {
             emit(mut state.writer, "{\"group\":$key,\"count\":$count}")?
         }
     }
+}
+
+priv const DISTINCT_LIMIT: str = "distinct limit exceeded (--max-distinct or 64 MiB key budget)"
+
+// A complete group JSON object followed by one JSON value is unambiguous.
+// Keep the boundary for reduction so no reparsing or approximate hashes are needed.
+priv fn collect_distinct(mut part: Partial, p: Plan, row: std.json.DocNode, group: str, k: Field) {
+    let value = lookup(row, k) { v =>
+        if v.is_null() { return "" }
+        if v.is_str() || v.is_object() || v.is_array() { return v.to_value().encode() }
+        as_text(v)
+    } ?? return
+    if value.is_empty() { return }
+    let pair = "$group$value"
+    if part.pairs.contains(pair) { return }
+    if part.pairs.len() >= p.max_distinct || part.key_bytes + pair.len() > KEY_BUDGET {
+        part.error = DISTINCT_LIMIT
+        return
+    }
+    part.key_bytes += pair.len()
+    part.pairs.insert(move pair, group.len())
+}
+
+priv fn merge_distinct(mut state: Reducer, p: Plan, part: Partial) fails { Problem } {
+    for pair in part.pairs.keys_view() {
+        if state.pairs.contains(pair) { continue }
+        if state.pairs.len() >= p.max_distinct || state.key_bytes + pair.len() > KEY_BUDGET {
+            fail Problem { message: DISTINCT_LIMIT }
+        }
+        state.key_bytes += pair.len()
+        state.pairs.insert(pair.clone())
+        let n = part.pairs.get(pair) ?? 0
+        if n > 0 {
+            let key = pair[0..n]
+            let count = state.distinct_counts.get(key) ?? 0
+            state.distinct_counts.insert_str_view(key, count + 1)
+        }
+    }
+}
+
+priv fn aggregates(p: Plan, count: u64, distinct: u64) -> str {
+    if p.sql_distinct.is_none() { return "\"count\":$count" }
+    let prefix = if p.include_count { "\"count\":$count," } else { "" }
+    "${prefix}\"count_distinct\":$distinct"
 }

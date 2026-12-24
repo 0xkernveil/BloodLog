@@ -1,10 +1,12 @@
 namespace bloodlog
 
-priv const VERSION: str = "BloodLog 0.2.0"
+priv const VERSION: str = "BloodLog 0.3.0"
 priv const HELP: str = r#"BloodLog · stream and investigate local event logs
 
   bloodlog [scan|count] [OPTIONS] [FILE ...]    default input is stdin (-)
 
+  bloodlog timeline --bucket 1m|5m|15m|1h|1d [--group-by FIELD] [--format text|json|ndjson] [FILE ...]
+  bloodlog query 'SELECT host, count(*), count(DISTINCT user) FROM logs GROUP BY host' FILE
   bloodlog query 'SELECT host, count(*) FROM logs GROUP BY host ORDER BY count DESC LIMIT 10' FILE
   bloodlog vrl-check [PATH ...] [-r RULES] [--vrl-filter PREDICATE.vrl]
   bloodlog vrl -r RULE.vrl|DIR [-r ...] [OPTIONS] [FILE ...]    independent read-only rules
@@ -50,6 +52,7 @@ priv const HELP: str = r#"BloodLog · stream and investigate local event logs
   -j, --threads N         up to N ordered partitions per batch (1–32)
   -o, --output FILE       create on success only, refuse to overwrite
   -f, --format TYPE       ndjson (default), json, html
+      --max-distinct N    total distinct group/value pairs, default 100000
       --max-keys N        fail on excess keys, default 100000
       --skip-invalid      skip malformed line records and VRL row errors, report totals
       --stats             emit JSON counters on stderr

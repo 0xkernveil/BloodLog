@@ -68,7 +68,7 @@ priv fn emit(mut w: Writer, raw: [u8]) needs { std.sys.Stdio } fails { std.sys.I
     if w.emitted >= w.limit { return }
     w.emitted += 1
     match w.format {
-        .Lines | .Tree | .BloodDb | .BloodDbBatch => {
+        .Lines | .Text | .Tree | .BloodDb | .BloodDbBatch => {
             w.buffer.push_bytes(raw)
             w.buffer.push_byte('\n')
         }

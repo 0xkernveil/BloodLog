@@ -1,10 +1,10 @@
-# VRL в BloodLog
+# VRL in BloodLog
 
-[Vector Remap Language](https://vector.dev/docs/reference/vrl/) позволяет разобрать текст, изменить схему события и задать условие отбора. Все команды BloodLog видят одинаковый результат преобразований. Можно проверить одно выражение в терминале, затем применить тот же файл к данным и правилам Sigma.
+[Vector Remap Language](https://vector.dev/docs/reference/vrl/) programs run in process through the optional Rust module using the pinned upstream compiler.
 
-## Запуск
+## Getting started
 
-В корне репозитория выполните `make bootstrap` при первой установке Blood. Для дополнительного модуля нужны Rust 1.95 или новее, Cargo и C-компилятор.
+Run `make bootstrap` once from the checkout, then build the module.
 
 ```sh
 make vrl
@@ -13,9 +13,9 @@ make vrl
   --vrl-filter examples/vrl/failures.vrl --stats examples/vrl/auth.log
 ```
 
-Последняя команда выводит `{"count":3}`. В stderr идут счётчики шести входных событий, трёх отобранных и трёх исключённых предикатом. Оба файла компилируются до открытия журнала. Vector, Docker и отдельный сервер для этих команд не нужны.
+The last command prints `{"count":3}`. Counters go to stderr.
 
-Быстрая проверка без файла программы выглядит так.
+A quick inline smoke test follows.
 
 ```sh
 printf '%s\n' 'user=AlEx code=403' 'user=BoB code=200' | \
@@ -25,23 +25,23 @@ printf '%s\n' 'user=AlEx code=403' 'user=BoB code=200' | \
   --vrl-filter-expr '.code == 403' --with-source
 ```
 
-В результате останется первая запись с пользователем `alex` и числом `403`. Выражения из аргументов могут сохраняться в истории оболочки и списке процессов. Для конфиденциальных программ используйте файлы.
+Only the first row with user alex and status 403 remains.
 
-## Порядок выполнения
+## Execution order
 
-1. Читатель формирует один объект. Для `-i raw` каждая непустая строка UTF-8 становится `{"message":"исходная строка"}`. Сохраняются пробелы, кавычки и табуляция. Начальный BOM и окончания LF или CRLF снимаются. Пустые строки пропускаются. Для уже распознанных Syslog и auditd доступно поле `raw`. В CSV входные значения остаются строками.
-2. Все `--vrl FILE` и `--vrl-expr CODE` исполняются слева направо. Как в [remap](https://vector.dev/docs/reference/configuration/transforms/remap/), результатом стадии служит изменённое событие `.`. Значение последнего выражения само по себе событие не заменяет. Для полной замены используйте присваивание `. = …`. После каждой стадии корень обязан оставаться объектом.
-3. Один `--vrl-filter FILE` или `--vrl-filter-expr CODE` принимает решение по преобразованному объекту. Условие всегда выполняется после всех преобразований независимо от места ключа в команде. Оно может использовать локальные переменные. Запись в `.` и `%` запрещена. Ожидается логическое значение.
-4. Далее выполняются `--where` или SQL `WHERE`, временные границы, группировка, правила Sigma или VRL, корреляция либо построение дерева. Проекция `--select` и экспорт видят преобразованную запись. Если отфильтровать родительский процесс или начало цепочки, они станут недоступны дереву или корреляции.
-5. `--with-source` сохраняет путь, номер записи и сквозной номер входного события до преобразования. Служебная позиция хранится отдельно от `.`. Её нельзя подменить полем `source` внутри программы. Номера `first_row` и `last_row` также указывают на входной поток.
+1. The reader produces one object. Raw mode wraps nonempty lines in message.
+2. Remaps from `--vrl FILE` and `--vrl-expr CODE` run left to right. Assign to the event root to replace the object.
+3. One `--vrl-filter FILE` or `--vrl-filter-expr CODE` must return a boolean and cannot modify event or metadata.
+4. The CLI applies WHERE, time bounds, analysis and projection to surviving events.
+5. `--with-source` retains original path, record and global row independently of remaps. Correlations keep first_row and last_row.
 
-Зона по умолчанию — `UTC`. Для локального времени без смещения укажите, например, `--vrl-timezone Europe/Moscow`. Между стадиями сохраняются типизированные метки времени и метаданные `%`. Локальные переменные изолированы по программам, метаданные очищаются перед следующим событием. В Blood возвращается JSON, время представлено строкой UTC. Целые на входе VRL должны помещаться в знаковый 64-битный диапазон. Большие идентификаторы передавайте строками. Строковое представление важно также при сравнении больших чисел, поскольку VRL может сравнивать числа с плавающей точкой.
+UTC is the default timezone. Supply `--vrl-timezone Europe/Moscow` for local timestamps without offsets. Metadata is local to event processing.
 
-## Примеры с известным результатом
+## Worked examples
 
-### Сырые строки и временная корреляция
+### Raw input and temporal correlation
 
-[Нормализатор](../examples/vrl/auth.vrl) разбирает [журнал входов](../examples/vrl/auth.log) через `parse_logfmt!`, проверяет статус, переводит имена в нижний регистр, извлекает время и добавляет `logsource`. Получается та же последовательность объектов, что в [готовом NDJSON](../examples/auth.ndjson).
+The [normalizer](../examples/vrl/auth.vrl) parses logfmt and populates routing metadata.
 
 ```sh
 ./bloodlog query 'SELECT user, count(*) FROM logs WHERE event = "failure" GROUP BY user' \
@@ -55,11 +55,11 @@ printf '%s\n' 'user=AlEx code=403' 'user=BoB code=200' | \
   -i raw --vrl examples/vrl/auth.vrl examples/vrl/auth.log
 ```
 
-В первой команде у `alex` три отказа. Следующие две связывают строки 4 и 5 на `lab-1` с интервалом в одну секунду. Успешный вход на `lab-2` из строки 3 к этой цепочке не относится.
+Alex has three failures. Subsequent queries correlate by host so lab-1 and lab-2 remain separate.
 
-### Вложенный JSON, Sigma и процессы
+### Nested JSON, Sigma and processes
 
-[Вход](../examples/vrl/process.ndjson) содержит JSON внутри строкового поля `message`. [Программа](../examples/vrl/process.vrl) формирует поля `ProcessId`, `ParentProcessId`, `EventID`, `Image` и метку источника.
+The [fixture](../examples/vrl/process.ndjson) embeds JSON in message. Promote ProcessId, ParentProcessId, EventID and Image before detection.
 
 ```sh
 ./bloodlog tree -f tree --vrl examples/vrl/process.vrl examples/vrl/process.ndjson
@@ -67,11 +67,11 @@ printf '%s\n' 'user=AlEx code=403' 'user=BoB code=200' | \
   --vrl examples/vrl/process.vrl examples/vrl/process.ndjson
 ```
 
-Ветка `lab-1` содержит процессы 20 → 25 → 41. Правило экспорта срабатывает на четвёртом событии. Третий процесс относится к другому хосту.
+Host lab-1 contains processes 20 → 25 → 41. The fourth event triggers the export rule. The third belongs to another host.
 
-## Независимые правила VRL
+## Independent VRL rules
 
-Чтобы найти совпадения сразу по нескольким условиям, используйте `vrl -r`. Каждое правило — обычная программа VRL. Последнее выражение должно вернуть `true` или `false`. Правило может вычислять локальные переменные, читать метаданные `%` и поля `.`. Запись в эти объекты запрещена. Если нужно изменить событие для всех правил, задайте общую программу через `--vrl`.
+`vrl -r` checks each read-only boolean rule independently. True emits a hit. False does not. Use a separate remap for writes.
 
 ```sh
 ./bloodlog vrl-check -r examples/vrl/rules
@@ -79,7 +79,7 @@ printf '%s\n' 'user=AlEx code=403' 'user=BoB code=200' | \
   -i raw --vrl examples/vrl/auth.vrl examples/vrl/auth.log
 ```
 
-В [первом правиле](../examples/vrl/rules/auth-failure.vrl) проверяется отказ во входе. [Второе](../examples/vrl/rules/watched-login.vrl) отбирает все попытки входа `alex` на `lab-1`. Для первой строки подходят оба условия. Первое срабатывание выглядит так.
+The [first rule](../examples/vrl/rules/auth-failure.vrl) checks authentication failures. A single event can satisfy multiple detectors.
 
 ```json
 {
@@ -90,15 +90,15 @@ printf '%s\n' 'user=AlEx code=403' 'user=BoB code=200' | \
 }
 ```
 
-В результате `rows=6`, `matched=5`, `detections=8`, `vrl_rules=2`. Одно событие может дать несколько срабатываний. Опция `--limit` ограничивает выдачу по числу срабатываний. Для счётчиков оставшиеся события продолжают проверяться.
+Expect rows=6, matched=5 and detections=8. Output limits cap emitted matches.
 
-- Укажите один или несколько `-r FILE` или `-r DIR`. Порядок операндов сохраняется. Внутри каталога берутся отсортированные пути к `*.vrl`, включая подкаталоги, без перехода по вложенным символическим ссылкам. Идентификатором правила служит путь файла. В [выгрузке BloodDB](blooddb.md) путь задаётся относительно каталога пакета либо по имени явно переданного файла. Повтор одного и того же пути вызывает ошибку.
-- Сначала выполняются преобразования и `--vrl-filter`. Отбор `--where` и границы времени применяются перед проверкой правил. Все условия видят один и тот же объект с типизированным временем и метаданными. Выдача сохраняет порядок событий и правил.
-- Явный `abort` внутри правила отменяет только это совпадение и увеличивает `vrl_rule_aborts`. Ошибка исполнения по умолчанию останавливает запрос. При `--skip-invalid` она отменяет все совпадения по текущему событию, включая вычисленные ранее, и добавляет единицу к `vrl_errors` и `invalid`. Обрабатывайте ожидаемые ошибки отдельно в программе, например `(to_int(.status) ?? 0) >= 500`.
-- Если передан только набор правил и каждый предикат допускает ускорение, Blood проверяет его прямо на JSON. При наличии нормализатора, дополнительного VRL-фильтра или сложного предиката набор целиком выполняется в VRL. Можно принудительно выбрать этот режим через `--vrl-mode runtime`.
-- Одна часть пакета удерживает до 262 144 совпадений. При превышении лимита разделите набор правил или сузьте выборку. Для временных связей между условиями вычислите признаки в `--vrl` и используйте `correlate`, как в [примере со стадиями конвейера](../examples/pipeline/README.md#computing-stage-flags-with-vrl).
+- Repeat `-r FILE` or `-r DIR`. Directory entries include sorted .vrl files.
+- Remaps and the shared filter precede WHERE and rule evaluation.
+- Explicit abort cancels the current rule hit only. Inspect vrl_rule_aborts. Skipped errors contribute to vrl_errors and invalid.
+- Eligible predicate-only rule sets can run natively. Force the reference engine with `--vrl-mode runtime`.
+- A partition retains up to 262,144 hits. Overflows fail. For downstream correlation, remap before the correlate command.
 
-## Проверка и диагностика
+## Diagnostics
 
 ```sh
 ./bloodlog vrl-check examples/vrl
@@ -106,29 +106,29 @@ printf '%s\n' 'user=AlEx code=403' 'user=BoB code=200' | \
 ./bloodlog vrl-check --vrl-expr '.parsed = parse_json(.message)'
 ```
 
-Последний вызов намеренно возвращает код 2. Для `parse_json` нужно обработать ошибку, например, через `??`, двойное присваивание `value, err = …` или `parse_json!` с остановкой при ошибке.
+The final example deliberately exits 2. Handle parse_json errors with ??, a value/error pair or parse_json! when failure should abort.
 
-`vrl-check` принимает имена файлов и каталоги. В каталоге рекурсивно проверяются `*.vrl` в отсортированном порядке без перехода по вложенным символическим ссылкам. Позиционные программы проверяются как преобразования. Для проверки ограничения на запись и типа условия используйте `--vrl-filter` для одного предиката или `-r` для правил. Каждая программа компилируется отдельно. Набор из каталога не исполняется автоматически.
+`vrl-check` accepts files and recursive .vrl directories. Use `--vrl-filter` and `-r` to check read-only programs in their intended roles.
 
-- В stdout приходит один объект NDJSON на программу. Успешный результат включает `valid`, `role`, версию VRL, `warnings`, `reads`, `writes`, `fallible` и `abortable`. Это сведения компилятора. Динамические пути и операции наподобие `del` не дают полного графа зависимостей. Компиляция не доказывает результат на реальных данных.
-- Для ошибки компиляции доступны числовой код VRL, строка и столбец с единицы, сообщение и подсказка. До 32 диагностик на программу. При ошибках чтения файла или нарушении контракта возвращается поле `error`. В stderr выводится сводка `files`, `compiled`, `rejected_files`.
-- В нормализаторе и общем фильтре `abort` удаляет текущее событие. Ложный общий фильтр также пропускает запись. В отдельном правиле `abort` отменяет только его срабатывание. Ошибка исполнения по умолчанию останавливает запрос. В сообщении указываются исходная запись, программа и, при наличии, позиция в ней. Значение сбойного поля в сообщение не подставляется. `--skip-invalid` пропускает такую запись целиком, включая изменения всех уже выполненных стадий.
-- `--stats` добавляет `vrl_input`, `vrl_native`, `vrl_aborted`, `vrl_filtered` и `vrl_errors`. Счётчик `invalid` включает ошибки VRL, ошибочные строки декодера и возможные последующие ошибки времени. События с `abort` и ложным условием в `invalid` не входят.
-- Ошибки компиляции, загрузки библиотеки и нарушения внутреннего контракта всегда завершают запрос. Для атомарной выгрузки используйте `-o`. В потоке stdout при поздней ошибке уже могут быть данные.
+- Stdout carries one NDJSON object per program. Successful diagnostics include valid, role, warnings, reads, writes, fallible and abortable.
+- Compilation errors include VRL codes and source positions where available. Stderr summarizes files, compiled and rejected_files.
+- Explicit abort in a remap or shared predicate drops the event. Row errors fail unless skipping is enabled.
+- `--stats` reports vrl_input, vrl_native, vrl_aborted, vrl_filtered and vrl_errors. Explicit abort is separate from invalid.
+- Compilation, module loading and internal contract errors remain fatal. Use `-o` for publication after success only.
 
-## Как выполняется запрос
+## Runtime implementation
 
-[Код на Blood](../src/vrl.blood) загружает локальный модуль `build/libbloodlog_vrl` через [узкий C-интерфейс](../vrl/loader.c). [Модуль на Rust](../vrl/src/lib.rs) использует [официальный vrl 0.41.0](https://docs.rs/crate/vrl/0.41.0) с закреплёнными [зависимостями](../vrl/Cargo.lock). Исходный проект VRL распространяется по [MPL-2.0](https://github.com/vectordotdev/vrl). Обычная сборка `make` и команды без VRL работают без модуля. Используйте `./bloodlog`, чтобы модуль находился относительно проекта.
+The [Blood loader](../src/vrl.blood) opens the trusted local library built by `make vrl`. Use the launcher to supply the checkout root.
 
-Каждый файл компилируется один раз на запрос. Задачи делят неизменяемую программу, у каждой части собственное рабочее состояние. После обработки временные данные освобождаются. Чтение, порядок, агрегации, Sigma, окна, дерево и экспорт контролирует Blood. При работе с Parquet движок читает реальные строки через PyArrow, даже для `count`. Режим `--parquet-mode native` с VRL несовместим.
+Programs compile once per query. Workers share compiled code and use separate scratch state. VRL requires Parquet rows even for count.
 
-Когда задан только предикат или набор правил, `--vrl-mode auto` может выполнить их на представлении JSON в Blood. [План](../vrl/src/predicate.rs) строится из синтаксического дерева официального парсера после проверки типов. Подходят сравнения полей объекта на `==` и `!=` с простыми скалярными константами, `exists`, `!`, `&&`, `||` и скобки. [Исполнитель](../src/vrl_predicate.blood) различает строку, число, логическое значение, отсутствие поля и `null`. Для сложных выражений, вещественных чисел, длинных целых, Unicode-экранирования или пограничной вложенности используется исходная программа VRL. `native_eligible` характеризует выражение, а `vrl_native` показывает фактическое число ускоренных записей. `--vrl-mode runtime` отключает оптимизацию.
+In auto mode the [planner](../vrl/src/predicate.rs) examines the type-checked AST for field equality or inequality against simple constants, exists, negation, conjunction, disjunction and parentheses. The [native evaluator](../src/vrl_predicate.blood) distinguishes null, missing, strings, numbers and booleans. Complex expressions and uncertain numeric, Unicode or nesting cases fall back to VRL. Compare native_eligible with vrl_native to distinguish eligibility from execution.
 
-## Границы применения
+## Scope
 
-- Это исполнение самостоятельных VRL-программ. Конфигурации Vector, сторонние расширения, таблицы обогащения и внешние SIEM-конвейеры сюда не входят. Для рабочего вердикта проверяйте цепочку в её штатном окружении.
-- Собираются `stdlib-base` и `enable_crypto_functions`. Функции доступа к окружению, файловой системе, системным данным и сети отключены, `log` исключён из списка функций. `now()` и генераторы случайных значений могут давать разные результаты.
-- Передавайте доверенные программы. Исполнение в процессе не даёт изоляции недоверенного кода. Размер файла программы ограничен 4 МиБ, JSON после преобразования — 8 МиБ, буфер выдачи одной части с VRL — 64 МиБ. На одну стадию события действует предел в миллион контрольных точек исполнения. Отдельный долгий вызов функции и размер промежуточного значения этим не ограничены.
-- При нормализации один вход даёт ноль или один объект. Выходные массивы на месте корня и автоматическое размножение событий не поддерживаются. Для бинарных данных применяйте, например, `encode_base64` до выдачи в JSON.
+- Standalone VRL programs are supported. Vector topology configurations require separate tooling.
+- The build uses stdlib-base and enable_crypto_functions. Environment, filesystem, system, network and log functions are excluded. Time and randomness can vary.
+- Use trusted programs. In-process execution provides no OS sandbox.
+- Each input produces zero or one normalized object. Encode binary fields explicitly, for example with encode_base64.
 
-Методика сравнения с Vector, прогона EVTX и проверки на файле больше RAM приведена в [измерениях](../bench/README.md#vrl).
+See [benchmarks](../bench/README.md) for Vector parity, EVTX replay and larger-than-RAM testing.

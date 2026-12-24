@@ -23,7 +23,7 @@ def generate(path, count):
     with path.open("wb") as file:
         for i in range(count):
             code = 400 + i % 10
-            person = "Alice" if i % 2 else "Григорий"
+            person = "Alice" if i % 2 else "Noël"
             named = i % 101 != 0
             name = f',"name":"{person}"' if named else ""
             row = (f'{{"id":{i}{name},"code":"{code}"}}\n').encode()

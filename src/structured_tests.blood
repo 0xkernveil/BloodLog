@@ -1,7 +1,7 @@
 namespace bloodlog
 
 test "JSON arrays across every byte boundary" {
-    let input: [u8] = "[\n {\"a\":\n \"Привет\"}, {\"a\": [1,2], \"msg\":\"}]\"}\n]"
+    let input: [u8] = "[\n {\"a\":\n \"Héllo\"}, {\"a\": [1,2], \"msg\":\"}]\"}\n]"
     for i in 0..=input.len() {
         let r = JsonReader {}
         let lines = std.bytes.Bytes.new()

@@ -125,18 +125,18 @@ test "prepared Sigma fields retain scalar, null, missing and array behavior" {
 test "literal hints reject optional expression grammar and handle escapes" {
     assert required_literal(r#"(?is)^foo.*bar\.exe$"#) == "bar.exe"
     assert required_literal(r#"^alpha\?omega.+x$"#) == "alpha?omega"
-    for expr in ["a.", "foo|bar", "foox?", "((?i)xyz)", "foo[A-Z]", "abc{2}", "xyz*", "привет", r#"\d123"#] {
+    for expr in ["a.", "foo|bar", "foox?", "((?i)xyz)", "foo[A-Z]", "abc{2}", "xyz*", "héllo", r#"\d123"#] {
         assert required_literal(expr).is_empty()
     }
 }
 
 test "trigrams preserve all positive substrings of short and extended fields" {
-    let data = "one☃two:é:тест"
+    let data = "one☃two:é:tést"
     for wide in [false, true] {
         let grams = Trigrams {}
         if wide { grams.large = Vec.filled(1024, 0) }
         add_grams(mut grams, data)
-        for needle in ["", ":", "one", "☃two", "é:тест", "one☃two:é:тест"] {
+        for needle in ["", ":", "one", "☃two", "é:tést", "one☃two:é:tést"] {
             assert possible_grams(grams, grams_for(needle))
         }
         assert !possible_grams(grams, grams_for("ZZZ"))

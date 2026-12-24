@@ -1,6 +1,6 @@
-# Устройство движка
+# Engine architecture
 
-Потоковый проход состоит из чтения, независимой обработки частей пакета и последовательного объединения. Сортировать или загружать весь файл перед началом обработки не требуется.
+Reading, independent batch processing and ordered reduction overlap without loading or sorting the whole input.
 
 ```text
 INPUT                   BLOOD WORKERS                      ORDERED REDUCER
@@ -15,59 +15,59 @@ Parquet metadata / native column filters ─────────────
                                                NDJSON · JSON · HTML · BloodDB
 ```
 
-## План и чтение
+## Planning and readers
 
-Опциональный [модуль VRL](vrl.md) подключается к [плану](../src/vrl.blood) до чтения файлов. В обычном режиме читатель сразу вызывает `collect_row`. При наличии программы [обработчик части](../src/vrl_stream.blood) берёт отдельное состояние исполнения и передаёт в `collect_row` уже преобразованные байты и узел одного и того же объекта. Номера записей присваиваются до VRL. Для отдельного простого предиката [план на Blood](../src/vrl_predicate.blood) использует разобранный JSON без повторной сериализации. В остальных случаях [адаптер Rust](../vrl/src/abi.rs) вызывает официальный VRL. Объекты и метаданные разных событий не пересекаются.
+The optional [VRL module](vrl.md) runs remaps and predicates before [collect_row](../src/engine.blood). Rows that survive use the same path as unmodified input.
 
-Команда `vrl -r` применяет независимые условия после `--where` и отбора по времени. Когда перед ними есть преобразования, рабочее состояние сохраняет исходные типы VRL и метаданные до вызова детектов. Если предобработки нет, модуль разбирает только прошедшие отбор события. Для набора простых предикатов Blood может проверить все условия на уже разобранной записи. Остальные наборы исполняются целиком на одном объекте VRL. Возвращается один байт на правило с результатом проверки. В [общем коде выдачи](../src/sigma.blood) каждой позиции срабатывания соответствует ссылка на единственную копию проекции события.
+The `vrl -r` command evaluates independent read-only rules after `--where`. Workers own their scratch space.
 
-[Главный модуль](../src/main.blood) собирает план до чтения журнала. [Фильтры](../src/query.blood), [SQL](../src/sql.blood) и [Sigma](../src/sigma.blood) используют одни и те же операторы скалярных сравнений. Логические выражения компилируются в ограниченную постфиксную программу. Регулярные выражения подготавливаются один раз, с отдельным выделением памяти только для предикатов, которые их используют.
+The [entry point](../src/main.blood) compiles the plan before opening logs. Reader selection is per file unless the input format is explicit.
 
-[Построчный ввод](../src/stream.blood) читает пакеты с целевым размером 1 МиБ и сохраняет незавершённый хвост. Для stdin завершённая строка может попасть в stdout до EOF. [Структурированные читатели](../src/structured.blood) используют `std.json.Framer` и `csv.StreamReader`. JSON-массив разбирается по одному объекту, CSV проходит через разбор кавычек до разбиения на параллельные участки. Парсинг и запросы используют `std.json.Doc`. Отдельная программа bjq не требуется.
+[Text readers](../src/stream.blood) target 1 MiB batches and retain incomplete records. JSON and CSV framing uses `std.json.Framer` and `csv.StreamReader`. Workers reuse `std.json.Doc`.
 
-Для [нативного Parquet](../src/parquet.blood) используется доступ к данным через read-only mmap и функции `parquet.read_metadata_slice` и `parquet.filter_sum_slice` из [пакета Blood](https://github.com/anomalyco/blood/tree/v0.0.19/pkg/parquet). Только для полных строк Parquet [адаптер](../src/adapters.blood) запускает [Python-декодер](../scripts/formats.py) аргументами без shell. Опция `-I` изолирует импорты Python. Процесс отдаёт NDJSON через pipe. Движок проверяет код его завершения. Промежуточного полного JSON-файла нет. Дочерний процесс имеет права текущего пользователя.
+[Native Parquet](../src/parquet.blood) uses read-only mmap, `parquet.read_metadata_slice` and `parquet.filter_sum_slice`. The general adapter runs the local isolated Python interpreter with `-I` and streams rows.
 
-Для [EVTX](../src/evtx.blood) загрузчик подключает к процессу [модуль Rust](../evtx/src/decoder.rs) на основе [evtx 0.17.0](https://docs.rs/evtx/0.17.0/evtx/). Он проверяет заголовок и блоки, разбирает BinXML, [формирует поля](../evtx/src/windows.rs) и выдаёт готовые пакеты NDJSON по локальному ABI. Очередь вмещает два пакета. Если переданный буфер мал, читатель повторно запрашивает тот же пакет. При остановке принимающей стороны модуль закрывает очередь и дожидается завершения потока. Нормализация и сериализация в память остаются частью стоимости чтения.
+The [EVTX loader](../src/evtx.blood) loads a local Rust module, checks framing and CRCs and sends decoded records to the common pipeline.
 
-При `-j 1` поток чтения EVTX сам разбирает блоки. При `-j N` с `N > 1` библиотека [допускает до 2 × N блоков в работе и очереди](https://github.com/omerbenamram/evtx/blob/397a868cfbf49baddd23c166e5f085c3bca0dcee/src/evtx_parser.rs#L916-L944). BloodLog отдельно [задаёт размер пула Rayon](https://docs.rs/rayon/1.12.0/rayon/struct.ThreadPoolBuilder.html#method.build_global) внутри модуля EVTX. У него N рабочих потоков для разбора блоков на все файлы одного запуска CLI. У потока чтения остаются нормализация и сборка пакетов. Параллельно до N частей предыдущего пакета может обрабатывать Blood.
+EVTX decodes on the reader at `-j 1`. More workers may decode chunks concurrently with ordered delivery and backpressure.
 
-Для [auditd](../src/audit_event.blood) один последовательный сборщик на файл удерживает группы по узлу и полному идентификатору аудита. Очередь первых строк сохраняет исходный порядок при чередовании нескольких системных вызовов. Закрытые группы переходят в тот же пакетный исполнитель. Номер физической строки передаётся отдельно от сквозного номера собранного события.
+The [auditd assembler](../src/audit_event.blood) groups interleaved physical records before workers see events. Pending state ends at each file boundary.
 
-## Параллельное исполнение
+## Parallel execution
 
-[Исполнитель](../src/engine.blood) делит блок на непрерывные участки по границе записей. `std.tasks.par_map` запускает обработку до `-j N` участков. Для пакетов менее 16 КиБ и при `-j 1` используется последовательный путь. Рабочие задачи читают общий неизменяемый план. Каждая ведёт собственные счётчики, буферы и промежуточные группы. Глобальный редуктор обходит результаты по порядку входа. Для одного и того же набора записей идентификаторы строк остаются одинаковыми независимо от числа частей.
+The [executor](../src/engine.blood) partitions at record boundaries. `std.tasks.par_map` preserves contiguous range order. Small batches and `-j 1` run directly. The reducer assigns global row offsets before filtering and owns output and cross-batch state.
 
-В [исполнителе Sigma](../src/sigma_fields.blood) подготовлены до 256 часто используемых полей. [Индекс](../src/sigma_index.blood) объединяет правила с одинаковыми требованиями к источнику и хранит обязательные точные значения `EventID`. На каждую часть сохраняются до 32 вариантов маршрутизации в режиме индекса и до восьми в линейном режиме. [Литеральный отбор](../src/sigma_literal.blood) и [проверка триграмм](../src/sigma_trigrams.blood) исключают кандидатов до полной проверки. Решения по содержимому события не переносятся между строками. Массивы, слишком длинные поля и неподдержанные варианты сопоставления проверяются общим путём. Для нескольких совпадений хранится одна проекция события со ссылками на неё.
+[Sigma workers](../src/sigma_fields.blood) cache frequently used fields. Source, EventID and literal indexes prune candidates before full evaluation. Compare with `--sigma-mode linear` when testing changes.
 
-[Временные окна](../src/correlation.blood) используют очередь истечения и список меток времени для каждого ключа. Устаревшие ключи удаляются даже при отсутствии новых событий для них. Для [YAML-корреляций](../src/sigma_window.blood) сначала разрешаются ссылки на базовые правила, далее используется тот же редуктор. [Дерево](../src/tree.blood) ведёт живые экземпляры процессов. Для текстового представления [отдельный обход](../src/outline.blood) сохраняет смежность потомков.
+[Temporal windows](../src/correlation.blood) expire old observations and remove inactive keys. Thresholds, sequences and distinct-value windows share the ordered reducer.
 
-[Буфер времени](../src/reorder.blood) хранит наблюдения в минимальной куче по паре `(время, row)`. В нём нет сырых событий или ссылок в память рабочих задач. При завершении потока редуктор получает и оставшиеся наблюдения. Для `value_count` карта частот удаляет значение после истечения последнего экземпляра и сжимается после всплесков. Для длинных последовательностей ключ хранит последний допустимый префикс каждой длины. Переходы выполняются от последнего шага к первому. Одно событие нельзя занять сразу на нескольких позициях одного результата.
+The [reorder heap](../src/reorder.blood) breaks event-time ties by row. EOF drains buffered observations. Sliding `value_count` retains occurrences so expiry can remove a value when its last observation leaves.
 
-[Интерфейс пакета](embedding.md) использует тот же план и редуктор. Приложение предоставляет нормализованные порции NDJSON и сервис вывода. Состояние дерева и окон сохраняется между порциями без разбора аргументов CLI.
+The [package API](embedding.md) shares reduction and matching with the CLI. Timeline sorts only occupied bucket/group keys. SQL DISTINCT combines partition-local pairs with a global set before incrementing per-group totals. Duplicate pairs across files count once.
 
-## Что определяет расход памяти
+## Memory limits
 
-| Ресурс | Ограничение или поведение |
+| Resource | Limit or behavior |
 |---|---|
-| Одна текстовая запись или объект JSON | 8 МиБ. CSV ограничен и на входе, и после представления строки в JSON |
-| Параллельные части | `-j 1..32`, стандартно 4. EVTX декодирует параллельно с обработкой в Blood. Предел применяется к стадиям отдельно, общее количество системных потоков может быть больше |
-| Группы, живые процессы, активные ключи окон | `--max-keys`, стандартно 100 000, максимум 10 000 000 |
-| Ключи и окна | Отдельные бюджеты по 64 МиБ для ключей групп, активных идентификаторов дерева и истории корреляции. В бюджет истории входят ключи, подавление, резерв префиксов, а для `value_count` ещё строки значений, очереди и резерв карт |
-| Перестановка по времени | `--max-reorder`, стандартно 100 000, максимум 1 000 000. Отдельно 64 МиБ на элементы кучи, ключи, значения и ссылки на шаги |
-| Группы auditd | `--audit-max-pending`, стандартно 4 096 групп, максимум 100 000. До 64 МиБ учитываемых данных, до 4 096 записей и 8 МиБ в группе |
-| События в окнах | `--max-pending`, стандартно 1 000 000, максимум 10 000 000 |
-| Текстовое дерево | 1 000 000 выводимых узлов или 64 МиБ подписей. Для потокового разбора используйте NDJSON |
-| Правила | 4 МиБ на YAML-файл. Скомпилированный набор находится в памяти |
-| VRL | 4 МиБ на программу, 8 МиБ на сериализованный результат, 64 МиБ на буфер выдачи одной части. Промежуточные значения программы могут потребовать больше памяти |
-| Выдача Sigma | Не более 262 144 сохраняемых совпадений на одну часть пакета. При переполнении разделите правила или задайте `--limit` |
-| Декодеры | EVTX формирует пакеты по 1 МиБ либо одну более крупную запись до 8 МиБ. PyArrow читает до 4 096 строк за пакет. Отдельные большие значения, словари и страницы могут потребовать дополнительной памяти |
+| Text record or JSON object | 8 MiB. CSV checks both input and decoded size |
+| Partitions | `-j 1..32`, default 4. EVTX also bounds parallel decoding |
+| Groups, timeline keys, live processes and active window keys | `--max-keys` defaults to 100,000, maximum 10,000,000 |
+| Group and DISTINCT keys | 64 MiB combined encoded keys per partition and reducer. `--max-distinct` defaults to 100,000 pairs, maximum 10,000,000. Process and window state have separate budgets |
+| Reorder heap | `--max-reorder` defaults to 100,000, maximum 1,000,000 and 64 MiB |
+| Audit events | `--audit-max-pending` defaults to 4,096, maximum 100,000 and 64 MiB |
+| Window observations | `--max-pending` defaults to 1,000,000, maximum 10,000,000 |
+| Text tree | 1,000,000 emitted nodes or 64 MiB of labels. Use NDJSON for streaming |
+| Rules | 4 MiB per YAML file. Compiled rules stay resident |
+| VRL | 4 MiB per program, 8 MiB per serialized result, 64 MiB output buffer |
+| Sigma hits | Up to 262,144 retained hits per partition. `--limit` also constrains output |
+| Decoders | EVTX targets 1 MiB or one record up to 8 MiB. Arrow memory belongs to its separate process |
 
-При превышении лимита запрос завершается с ошибкой. Сброса состояния на диск нет. Последовательность событий и размер активного окна важнее общего размера файла для корреляции. Бюджеты ограничивают учитываемые структуры. Итоговый RSS также зависит от аллокатора, промежуточных данных задач, дескрипторов JSON, mmap и модулей. Для PyArrow учитывайте отдельный процесс.
+Limits fail the query explicitly. Key budgets measure encoded payloads. Allocator overhead, indexes, parallel copies, output buffers and sort space also contribute to RSS.
 
-## Экспорт
+## Export
 
-[Режим BloodDB](blooddb.md) сериализует результат как версионированный документ или операцию `put`. Хеширование и проверка типов выполняются локально. Движок не открывает базу, команды импорта и сравнения запускает отдельный [скрипт](../scripts/diff-rules).
+[BloodDB output](blooddb.md) serializes versioned documents or `put` operations.
 
-[Писатель](../src/output.blood) собирает буфер до 64 КиБ и сбрасывает его в stdout либо в файл. [HTML](../src/html.blood) строится последовательно. Данные событий проходят экранирование и вставляются только как текст. Исходные поля могут быть чувствительными. Перед передачей отчёта выбирайте нужные поля через `--select`.
+The [writer](../src/output.blood) flushes at 64 KiB or on completion. Use `--select` to reduce output volume. A single record can exceed the flush threshold.
 
-Публикация через `-o` синхронизирует и закрывает временный файл перед созданием новой жёсткой ссылки. Это защищает уже существующий результат от замены и исключает публикацию недописанного файла при обычной ошибке. Гарантия полного восстановления после сбоя питания не заявляется.
+With `-o` the CLI syncs and closes a temporary file before publishing without replacement. Failed queries abort the temporary file. Streaming stdout can contain a prefix on error.

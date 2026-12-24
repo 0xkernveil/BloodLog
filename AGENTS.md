@@ -1,10 +1,10 @@
 # Working on BloodLog
 
-BloodLog is an independent local log analysis CLI and Blood package ([public v0.2.0 experimental release](https://github.com/0xkernveil/BloodLog), [MIT licensed](LICENSE)). The entry point is `bloodlog.main`. Blood code belongs in `src/`. The optional Rust modules live in `evtx/` and `vrl/`. Only full Parquet rows use the Python adapter in `scripts/formats.py`. The workspace includes a separate consumer in `examples/embed`.
+BloodLog is an independent local log analysis CLI and Blood package ([v0.3.0 experimental](https://github.com/0xkernveil/BloodLog), [MIT licensed](LICENSE)). The entry point is `bloodlog.main`. Blood code belongs in `src/`. The optional Rust modules live in `evtx/` and `vrl/`. Only full Parquet rows use the Python adapter in `scripts/formats.py`. The workspace includes a separate consumer in `examples/embed`.
 
 ## Build and verification
 
-Read the pinned [Blood skill](https://github.com/anomalyco/blood/blob/v0.0.19/skills/blood/SKILL.md) when working on Blood. A local checkout, when available, has it at `.local/blood/skills/blood/SKILL.md`. The compiler and standard library are pre-1.0. Keep the release, dependency lock and bootstrap hashes aligned.
+Read the pinned [Blood skill](https://github.com/anomalyco/blood/blob/v0.0.22/skills/blood/SKILL.md) when working on Blood. A local checkout, when available, has it at `.local/blood/skills/blood/SKILL.md`. The compiler and standard library are pre-1.0. Keep the release, dependency lock and bootstrap hashes aligned.
 
 ```sh
 make bootstrap

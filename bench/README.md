@@ -1,32 +1,32 @@
-# Измерения BloodLog
+# BloodLog measurements
 
-Измерения от 23 декабря 2026 года. [Результаты Linux x86_64](#linux-x86_64-в-wsl2) приведены отдельно. Основную серию выполнили на Apple M4 с 10 ядрами и 16 ГиБ RAM под macOS 26.6.2 arm64 с Blood 0.0.19, Python 3.14.5 и Rust 1.100.1. Для сравнения SigmaHQ и EVTX на Mac использовали сборки `edd849e` (0.1.0-dev) и `553ea02` (0.2.0-dev). Замеры сделаны до изменения числа потоков EVTX в `dbfa19e`. В исходных измерениях сохранены SHA-256 бинарных файлов. Проверки auditd сделаны в изолированной Ubuntu 24.04 arm64. Ниже отдельно сохранены исторические замеры NDJSON и VRL. Скорость зависит от структуры событий, запроса, диска, кэшей и загрузки компьютера.
+Historical measurements from 23 December 2026. These numbers predate v0.3.0. Apple M4, 10 cores, 16 GiB RAM, macOS 26.6.2 arm64, Blood 0.0.19, Python 3.14.5 and Rust 1.100.1. Mac Sigma and EVTX builds edd849e and 553ea02 predate the worker change in dbfa19e. JSON results preserve binary hashes. Audit traces came from isolated Ubuntu 24.04 arm64. Results depend on input, query, storage, cache and load. Tables use decimal commas.
 
-## Linux x86_64 в WSL2
+## Linux x86_64 on WSL2
 
-Ubuntu 24.04.5, ядро 6.18.58.1-microsoft-standard-WSL2, Intel Core i5-12400. Гостевой системе доступны 4 логических процессора и 7,8 ГиБ RAM. Все входы и исполняемые файлы находились на файловой системе Linux. Обе версии собраны с Blood 0.0.19 и Clang 18.1.3. Для Rust использовался 1.97.1, для Python — 3.12.3. Версия 0.1 взята из `git archive edd849e`, версия 0.2 — из `95652b2` с явным ограничением пула EVTX. Сравнения времени относятся только к запускам на этом ПК.
+Ubuntu 24.04.5, 6.18.58.1-microsoft-standard-WSL2, Core i5-12400, four logical processors, 7.8 GiB guest RAM. Inputs and binaries on Linux storage. Blood 0.0.19, Clang 18.1.3, Rust 1.97.1 and Python 3.12.3. Compared edd849e with 95652b2 including the EVTX worker cap.
 
-### Полный пакет SigmaHQ на ПК
+### Full SigmaHQ pack on PC
 
-Для каждого доступного режима выполнены три запуска на набор с `-j 4`. В таблице приведены медианы в секундах. [Все 42 запуска](results/sigma-throughput-linux-x86_64.json) включают загрузку 3 163 правил и выдачу результатов. В JSON режим `auto` обозначен как `indexed`. Там же сохранены порядок запусков, время CPU, пик RSS, хеши входов, исполняемых файлов и упорядоченной выдачи.
+Medians of three runs per mode with -j 4. [All 42 runs](results/sigma-throughput-linux-x86_64.json) include loading 3,163 rules and emitting hits. JSON records auto as indexed, run order, CPU time, peak RSS and hashes of inputs, binaries and ordered output.
 
-| Набор | Записей | 0.1, с | 0.2 `linear`, с | 0.2 `auto`, с | Срабатываний |
+| Input | Rows | 0.1 s | 0.2 linear s | 0.2 auto s | Hits |
 |---|---:|---:|---:|---:|---:|
-| OTRF, разные записи | 100 000 | 6,780 | 6,828 | 0,718 | 29 |
-| 477 событий SigmaHQ × 210 | 100 170 | 36,555 | 36,820 | 11,497 | 178 710 |
-| Штатная синтетика | 100 000 | 6,761 | 6,904 | 2,187 | 10 000 |
-| Та же синтетика без `ParentUser` | 100 000 | 7,192 | 7,000 | 2,189 | 30 000 |
-| Исходный Security EVTX с декодированием | 62 031 | ошибка CRC | 2,413 | 0,997 | 3 658 |
+| OTRF unique events | 100,000 | 6,780 | 6,828 | 0,718 | 29 |
+| 477 SigmaHQ events × 210 | 100,170 | 36,555 | 36,820 | 11,497 | 178,710 |
+| Synthetic activity | 100,000 | 6,761 | 6,904 | 2,187 | 10,000 |
+| Without ParentUser | 100,000 | 7,192 | 7,000 | 2,189 | 30,000 |
+| Original Security EVTX including decode | 62,031 | CRC error | 2,413 | 0,997 | 3,658 |
 
-В пределах каждого набора совпали SHA-256 выдачи всех успешных режимов. На OTRF сработали шесть правил по 18 событиям. Из 10 241 837 пар события и правила после маршрутизации индекс исключил 10 042 201 до полной проверки. По отношению к 0.1 ускорение составило 9,44 раза на этой выборке и 3,18 раза на повторённых примерах SigmaHQ. Синтетика воспроизвела [20 000 ложных срабатываний из-за пропущенного поля](#отрицательные-примеры). На оригинале EVTX сравнивались только два режима 0.2.
+Successful modes produced identical output SHA-256 per input.
 
-### События Windows без повторения блока
+### Windows events without block repetition
 
-Набор [OTRF Security-Datasets, APT29 Day 2](https://github.com/OTRF/Security-Datasets/tree/d9d40ef123d2c87d5d3df28c96bcab4f0faccc87/datasets/compound/apt29/day2) содержит журналы учебного сценария. После проверки SHA-256 архива измеритель читает первые 100 000 строк единственного файла JSON через `zipfile` в исходном порядке. Он прерывается при повторе тройки `(Hostname, Channel, RecordNumber)`. В выборке четыре хоста, пять каналов и 38 значений Event ID. Из 100 000 событий 99 352 относятся к Sysmon, в том числе 45 073 с ID 12 и 32 053 с ID 13. Такой состав ограничивает переносимость замера на другие журналы.
+The [OTRF APT29 Day 2](https://github.com/OTRF/Security-Datasets/tree/d9d40ef123d2c87d5d3df28c96bcab4f0faccc87/datasets/compound/apt29/day2) control checks the ZIP digest and reads the first 100,000 JSON lines in order. Duplicate host/channel/record triples fail. Four hosts, five channels and 38 event IDs include 99,352 Sysmon records, dominated by IDs 12 and 13. Other workloads may differ.
 
-`EventID` уже целочисленный. Скрипт добавляет только `logsource` по [правилам маршрутизации Windows](evtx_reference.py) на основе канала, кода события и типа операции. Остальные поля остаются без изменений. Временный NDJSON занимает 195 639 936 байт. Подготовка данных не входит во время запроса. Для каждой выдачи с проекцией `-s EventID --with-source` скрипт сверяет SHA-256 с эталоном версии 0.1. Это проверяет воспроизводимость совпадений, их порядок и позиции. Независимой разметки срабатываний нет.
+EventID is already numeric. The script adds routing metadata and projects EventID with source positions.
 
-Чтобы добавить этот контроль к [сравнению SigmaHQ](#как-повторить-сравнение), подготовьте те же зависимости, переменную `old` и входные файлы. Затем выполните
+After preparing the baseline in [Reproduce the comparison](#reproduce-the-comparison), add the OTRF control as follows.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/OTRF/Security-Datasets/d9d40ef123d2c87d5d3df28c96bcab4f0faccc87/datasets/compound/apt29/day2/apt29_evals_day2_manual.zip \
@@ -35,44 +35,44 @@ curl -fsSL https://raw.githubusercontent.com/OTRF/Security-Datasets/d9d40ef123d2
   --security .local/v02/security_big_sample.evtx --otrf .local/v02/day2.zip --runs 3 --threads 4
 ```
 
-### Гистограмма Windows Security в WSL2
+### Windows Security histogram on WSL2
 
-[Все пять запусков каждого инструмента](results/evtx-throughput-linux-x86_64.json) на [исходном журнале Security](#крупный-файл) дали одинаковые частоты для 36 значений Event ID. Всего 62 031 запись. У Hayabusa сумма строк CSV на единицу меньше счётчика в консоли. В таблице приведены медианы в секундах при запрошенном параллелизме 4. Время CPU включает пользовательское и системное время процесса и его дочерних процессов.
+[Five runs per tool](results/evtx-throughput-linux-x86_64.json) matched all 36 Event ID frequencies over 62,031 records. Hayabusa reported one extra in the console. Medians in seconds with requested parallelism four. CPU includes user and system time of children.
 
-| Инструмент | Время процесса | С подсчётом | CPU процесса | CPU с подсчётом |
+| Tool | Process | Including count | Process CPU | CPU including count |
 |---|---:|---:|---:|---:|
 | BloodLog 0.2 | 1,363 | 1,363 | 2,076 | 2,076 |
 | Hayabusa 4.5.2 | 0,804 | 0,804 | 2,004 | 2,004 |
 | Chainsaw 2.18.1 | 1,115 | 1,576 | 1,029 | 1,451 |
 
-На этом файле быстрее всего гистограмму подготовил Hayabusa. Для BloodLog и Hayabusa подсчёт в Python сводится к чтению готовых агрегатов. Для Chainsaw он включает группировку выгруженных событий из JSONL. Скрипт измеряет каждый вариант целиком, затем берёт медиану. Порядок инструментов перемешан с seed 402. Команды приведены в [описании проверки EVTX](#evtx-и-независимые-инструменты).
+Hayabusa completed this histogram fastest. Chainsaw requires a separate count of exported records.
 
-BloodLog 0.1 завершился с ошибкой CRC пустого блока на оригинале. Для парного сравнения использована отдельная копия с исправленными CRC пустого блока. Медиана с подсчётом составила 2,185 с для 0.1 и 1,236 с для 0.2. Расхождений в гистограмме нет.
+BloodLog 0.1 rejected an empty chunk CRC on the original Security input. See the [large sample](#large-sample).
 
-## SigmaHQ на 100 тысячах событий
+## SigmaHQ on 100,000 events
 
-Далее приведены замеры на Apple M4. [Измеритель](sigma_throughput.py) загружает сразу 3 163 правила из `rules` [закреплённой ревизии SigmaHQ](https://github.com/SigmaHQ/sigma/tree/7e5653f48a85fd2e12f79f2ead7451776e49dce0). В каждом процессе исполняется `sigma -r …/rules --strict-source --stats --with-source -s EventID -j 4`. Засекаются запуск, чтение и компиляция YAML, обработка входа и запись всех совпадений. Время подготовки набора, проверки статистики и хеширования выдачи исключено. Приведены медианы трёх запусков с перемешанным порядком и фиксированным seed 719. Файловый кэш не сбрасывался. В исходных результатах сохранены времена по монотонным часам и пиковая память процесса. Обновлённый скрипт дополнительно записывает порядок запусков и суммарное время CPU дочернего процесса по `wait4`.
+The [M4 harness](sigma_throughput.py) loads 3,163 [pinned rules](https://github.com/SigmaHQ/sigma/tree/7e5653f48a85fd2e12f79f2ead7451776e49dce0). Each process runs `sigma -r …/rules --strict-source --stats --with-source -s EventID -j 4`. Timings include startup, compilation and output, excluding preparation, validation and hashing. Medians of three runs shuffled with seed 719, no cache flush. Raw results include monotonic timings and peak RSS.
 
-| Набор | Записей | 0.1, с | 0.2 `linear`, с | 0.2 `auto`, с | `auto`, событий/с | Срабатываний |
+| Input | Rows | 0.1 s | 0.2 linear s | 0.2 auto s | Auto events/s | Hits |
 |---|---:|---:|---:|---:|---:|---:|
-| Публичные примеры в NDJSON | 100 170 | 19,234 | 19,508 | 5,198 | 19 272 | 178 710 |
-| Штатная синтетика с полями родителей | 100 000 | 3,250 | 3,083 | 0,984 | 101 647 | 10 000 |
-| Те же действия без `ParentUser` | 100 000 | 2,938 | 2,998 | 0,914 | 109 456 | 30 000 |
-| Оригинал Windows Security с декодированием EVTX | 62 031 | ошибка CRC | 1,149 | 0,432 | 143 658 | 3 658 |
+| Public NDJSON fixtures | 100,170 | 19,234 | 19,508 | 5,198 | 19,272 | 178,710 |
+| Synthetic with parent fields | 100,000 | 3,250 | 3,083 | 0,984 | 101,647 | 10,000 |
+| Without ParentUser | 100,000 | 2,938 | 2,998 | 0,914 | 109,456 | 30,000 |
+| Original Security with EVTX decode | 62,031 | CRC error | 1,149 | 0,432 | 143,658 | 3,658 |
 
-Первая строка использует 477 записей из 447 общедоступных EVTX, заранее преобразованных [прежним декодером](evtx_reference.py). Блок повторён 210 раз, объём входа 400 018 080 байт. На этом наборе время сократилось в **3,70 раза** относительно 0.1. Ускоренная версия сопоставила 98 490 событий с 495 разными правилами. Из 76 497 330 пар после маршрутизации 72 719 640 были исключены до полной проверки. Всего 126 профилей источника, у 342 правил есть обязательные значения `EventID`, у 2 954 — дополнительные возможности отбора по полям. Категории пересекаются. Пиковый RSS процесса в трёх замерах `auto` составил 73,75–74,23 МиБ.
+The first input repeats 477 records from 447 public EVTX files. This is a fixed regression workload.
 
-Для всех успешных режимов одного набора совпали SHA-256 всей выдачи, включая порядок, позиции и идентификаторы правил. В режиме `linear` отключены новые индексы, остаются кэширование полей и маршрутизация по источнику. Последняя строка таблицы использует один проход по настоящему EVTX без повторения блока. На нём сработали 9 правил по 3 657 событиям, независимой разметки этих совпадений нет. [Все времена, счётчики, размеры, RSS и хеши](results/sigma-throughput-darwin-arm64.json) сохранены раздельно.
+All successful modes matched ordered output SHA-256 on each dataset. Linear mode provides the candidate-index control.
 
-### Отрицательные примеры
+### Negative controls
 
-Генератор моделирует рабочие станции, пользователей и десять видов событий. Ожидается 10 000 информационных сообщений [User Logoff Event](https://github.com/SigmaHQ/sigma/blob/7e5653f48a85fd2e12f79f2ead7451776e49dce0/rules/windows/builtin/security/win_security_user_logoff.yml) для ID 4634. В полной схеме других срабатываний нет. Отдельный тест CLI проверяет нулевую выдачу на 10 000 близких к совпадению строках для специально подготовленных правил.
+The generator covers ten event types. Expect 10,000 informational [logoff](https://github.com/SigmaHQ/sigma/blob/7e5653f48a85fd2e12f79f2ead7451776e49dce0/rules/windows/builtin/security/win_security_user_logoff.yml) hits for 4634 and no others on complete rows. CLI tests separately check 10,000 near misses.
 
-Во втором контроле из Sysmon 1 и Security 4688 убрано поле `ParentUser`. [Suspicious Cross-User Process Spawn](https://github.com/SigmaHQ/sigma/blob/7e5653f48a85fd2e12f79f2ead7451776e49dce0/rules/windows/process_creation/proc_creation_win_susp_cross_user_process_spawn.yml) даёт **20 000 ложных срабатываний** во всех трёх режимах. У события с отсутствующим полем сравнение `User|fieldref: ParentUser` ложно. Проверки явного `null` и пустой строки тоже ложны. Поэтому отрицание фильтров в правиле истинно. При разборе такого сигнала полезно отдельно проверить `-w 'ParentUser missing'` для этих двух типов событий. Строгая проверка источника не заполняет пропуски. Эти два контроля не дают частоту ложных срабатываний на иной телеметрии.
+Removing ParentUser from Sysmon 1 and Security 4688 produced 20,000 extra [cross-user spawn](https://github.com/SigmaHQ/sigma/blob/7e5653f48a85fd2e12f79f2ead7451776e49dce0/rules/windows/process_creation/proc_creation_win_susp_cross_user_process_spawn.yml) false positives in all modes. Field comparison, explicit null and empty-string filters all fail on missing values, so their negation passes. Check `-w 'ParentUser missing'`. Strict source cannot supply missing fields. These controls do not estimate field false-positive rates.
 
-### Как повторить сравнение
+### Reproduce the comparison
 
-Заранее подготовьте чистую копию SigmaHQ по [инструкции ниже](#регрессии-sigmahq) и [два EVTX](#evtx-и-независимые-инструменты). Для сравнения с 0.1 нужна локальная история с коммитом `edd849e`. Без `--baseline` измеряются два режима установленной версии.
+Prepare the clean [SigmaHQ checkout](#sigmahq-regressions) first. Use edd849e as the historical baseline.
 
 ```sh
 make bootstrap
@@ -86,48 +86,48 @@ make -C "$old" formats
   --security .local/v02/security_big_sample.evtx --runs 3 --threads 4
 ```
 
-Параметр `--repeats` задаёт число повторов 477 событий, `--noise` задаёт размер каждого из двух контролей. `--security` добавляет оригинал крупного файла. Каталог `$old` используется также в сравнениях VRL и EVTX.
+Adjust repeats and noise size with the harness options. Supply the Security input separately. Keep the old binary for paired runs.
 
 ## VRL
 
-Исторический замер скорости VRL выполнен на `9253477` с `vrl` 0.41.0. Для проверки воспроизводимости в одной серии собраны также `edd849e` и `553ea02`. Сверка с Vector и повторная проверка SigmaHQ выполнены на версии 0.2. Файлы замеров скорости и сравнения с Vector содержат SHA-256 исполняемого файла и динамического модуля.
+Historical VRL runs include 9253477, edd849e and 553ea02.
 
-### Корректность относительно Vector
+### Vector parity
 
-[Проверка](vrl_parity.py) запускает отдельный [Vector 0.64.0](https://github.com/vectordotdev/vector/releases/tag/v0.64.0) с локальными `stdin → remap → filter → console`. Служебные поля, добавляемые источником Vector, убираются перед тестом. Для сопоставления с `--skip-invalid` в Vector включены `drop_on_abort` и `drop_on_error`. Проверяются JSON-типы, значения и порядок всех результатов. В каждом из 14 сценариев BloodLog запускается с `-j 1` и `-j 4`.
+[Parity checks](vrl_parity.py) launch Vector 0.64.0 separately with matching error and abort handling.
 
-[Результат сверки](results/vrl-parity.json) — 30 093 входа, 12 868 выходов на каждую конфигурацию, расхождений нет. Среди сценариев есть logfmt, Syslog, Grok, регулярные выражения, вложенный JSON, массивы, время с наносекундами, отсутствующие поля, `null`, `abort` и обработка ошибок. Это конечный набор примеров, включая известные ожидаемые отказы и отфильтрованные строки.
+[Results](results/vrl-parity.json) cover 30,093 inputs, 12,868 outputs per configuration and zero differences across logfmt, Syslog, Grok, regex, nested JSON, arrays, nanoseconds, missing fields, null, abort and error paths.
 
-Ещё три сценария в том же файле проверяют `vrl -r`. Скрипт запускает Vector для каждого условия по отдельности, затем объединяет результаты по исходным позициям и именам файлов. Для 29 000 входных записей в каждом режиме совпали все 41 324 срабатывания, включая порядок, номер события, правило и значения полей. Проверены набор из двух простых предикатов, смешанный набор с вызовом функции и три правила после разбора logfmt.
+Three additional cases exercise independent VRL rules.
 
-Отдельный [повтор SigmaHQ](results/vrl-sigma-replay.json) загружает 3 163 правила и 447 публичных EVTX-файлов. VRL заново создаёт числовой `EventID` из строки, затем проверяет тип и продукт Windows. Все 477 событий прошли, а для 851 срабатывания совпали правило, позиция в исходных данных, приведённый к числу EventID и порядок. Из них 468 относятся к проверяемым правилам и 383 к другим правилам набора. Для последних нет независимой разметки.
+[Sigma replay](results/vrl-sigma-replay.json) normalized EventID via VRL. All 477 events in 447 files passed. All 851 hits matched by rule, position, numeric ID and order. The 383 hits outside target rules lack independent labels.
 
-### Пропускная способность
+### Throughput
 
-[Исторический замер 17 ГиБ](results/vrl-oversized-darwin-arm64.json) на `9253477` использует тот же генератор повторяемых блоков, что и [базовый опыт](#файл-больше-ram). При `-j 4` через обычный VRL прошли все 71 303 168 записей. Программа создала `hit` по `event_id`, привела `host` к верхнему регистру и удалила `message`. Далее BloodLog применил `hit=true and host startswith LAB-`. Итог — 8 912 896 совпадений, 33,8318 с, 514,54 МиБ/с и 16,14 МиБ пикового RSS. Это один проход после записи файла, без времени генерации и без очистки файлового кэша.
+[Historical 17 GiB run](results/vrl-oversized-darwin-arm64.json) on 9253477 remapped 71,303,168 rows with four workers, derived hit from event_id, uppercased host and removed message. `hit=true and host startswith LAB-` yielded 8,912,896 matches in 33.8318 s at 514.54 MiB/s and 16.14 MiB peak RSS. One pass after writing, no cache flush.
 
-[Первый повтор на версии 0.2](results/vrl-oversized-0.2-darwin-arm64.json) дал те же 8 912 896 совпадений за 75,1286 с при 231,71 МиБ/с и 16,34 МиБ пикового RSS. Полный интерпретатор обработал каждую запись, `vrl_native=0`. Время в двух одиночных опытах заметно отличается. Поэтому дополнительно выполнены повторные прогоны трёх сборок в одном сеансе.
+[First 0.2 repeat](results/vrl-oversized-0.2-darwin-arm64.json) returned the same count in 75.1286 s at 231.71 MiB/s and 16.34 MiB peak RSS, vrl_native=0. Large timing variation prompted paired runs.
 
-[В серии из девяти проходов](results/vrl-paired-darwin-arm64.json) один физический файл создан один раз. В каждом раунде все три программы заново запускались из отдельных каталогов. Порядок индексов вращался по раундам — `0,1,2`, `1,2,0`, `2,0,1`. Для каждой сборки использовался её собственный модуль VRL. Начальный прогрев и принудительная очистка кэшей не выполнялись.
+[Nine passes](results/vrl-paired-darwin-arm64.json) rotated order 0,1,2 then 1,2,0 then 2,0,1.
 
-| Индекс и ревизия | Раунд 1, с | Раунд 2, с | Раунд 3, с | Медиана, с | Максимум RSS, МиБ |
+| Build | Round 1 s | Round 2 s | Round 3 s | Median s | Maximum RSS MiB |
 |---|---:|---:|---:|---:|---:|
 | 0 · `553ea02` | 73,8429 | 63,9745 | 58,8256 | 63,9745 | 16,28 |
 | 1 · `edd849e` | 89,6781 | 92,3348 | 67,4376 | 89,6781 | 16,20 |
 | 2 · `9253477` | 97,6756 | 71,1470 | 59,9026 | 71,1470 | 16,22 |
 
-Во всех девяти проходах совпали ожидаемые 8 912 896 результатов. Все 71 303 168 записей на проход обработаны интерпретатором без ошибок, отбрасывания и `abort`. На `553ea02` медианная скорость равна 272,11 МиБ/с. Даже ранняя ревизия `9253477` после пересборки не воспроизвела исходные 33,83 с. Времена одной сборки существенно менялись между раундами. Эта серия подтверждает результат и расход памяти на выбранном потоке. Причина разброса времени не установлена, устойчивого ускорения VRL из неё вывести нельзя.
+All nine returned 8,912,896 matches. Variation across rounds limits conclusions about revisions.
 
-[Микротест](vrl_predicate.py) сравнивает два способа исполнения одного предиката `.code == "405" && exists(.name)` внутри BloodLog. Вход — 1 000 000 синтетических строк NDJSON, 47 185 914 байт, ожидается 99 010 совпадений. В одном режиме VRL компилирует условие, а Blood проверяет его на разобранном JSON. В другом режиме VRL также исполняет программу на каждой записи. Время включает запуск процесса и компиляцию. После прогрева каждой конфигурации проведено семь повторов с перемешиванием порядка и проверкой счётчиков.
+[Predicate benchmark](vrl_predicate.py) compares native and runtime evaluation.
 
-| Параллельных частей | `auto`, медиана | `runtime`, медиана |
+| Partitions | Auto median | Runtime median |
 |---|---:|---:|
-| 1 | 119,89 мс | 435,08 мс |
-| 4 | 38,06 мс | 177,35 мс |
+| 1 | 119,89 ms | 435,08 ms |
+| 4 | 38,06 ms | 177,35 ms |
 
-Доступны [все результаты](results/vrl-predicate-darwin-arm64.json). Эти времена относятся к простому условию без преобразований. Скорость полной системы Vector здесь не измерялась.
+See [raw predicate results](results/vrl-predicate-darwin-arm64.json).
 
-### Воспроизведение
+### Reproduction
 
 ```sh
 make vrl
@@ -135,12 +135,12 @@ make bench-deps
 make verify-vrl
 .venv/bin/python bench/vrl_parity.py /path/to/vector
 .venv/bin/python bench/vrl_predicate.py --runs 7
-# Нужна копия SigmaHQ на ревизии из раздела о регрессиях
+# Requires the pinned SigmaHQ checkout below
 .venv/bin/python bench/sigma_regression.py .local/sigma --vrl-replay
-# Нужны 17 ГиБ на временный файл и 12 ГиБ свободного запаса
+# Reserve 17 GiB for data plus 12 GiB free
 .venv/bin/python bench/oversized.py --gib 17 --threads 4 --vrl
 
-# Предыдущая сборка $old создаётся в разделе SigmaHQ.
+# Build $old in the SigmaHQ section first
 make -C "$old" vrl
 early=$(mktemp -d)
 git archive 9253477 | tar -xf - -C "$early"
@@ -150,76 +150,76 @@ make -C "$early" vrl
   --compare-root "$old" --compare-root "$early"
 ```
 
-## Прогретый NDJSON
+## Warm NDJSON
 
-Замеры в этом разделе и базовый проход 17 ГиБ ниже относятся к `723bf5b`. Они оставлены как историческая точка отсчёта.
+The historical NDJSON and plain 17 GiB tests used 723bf5b.
 
-[Генератор и запуск](compare.py) создают 1 000 000 синтетических записей в файле 164 516 038 байт. Запрос A подсчитывает строки с `event_id=4688`. Ожидается 125 000 совпадений. Запрос B отбирает также `pid>=10000` и группирует по `host`. Ожидается 105 004 совпадения и 25 групп. Все счётчики сверяются с ответом, вычисленным при генерации. Для B сверяется и каждая группа.
+[Generator](compare.py) writes one million synthetic rows in 164,516,038 bytes. A counts event_id=4688 for 125,000 matches. B adds pid>=10000 and groups by host for 105,004 matches across 25 groups. Generation supplies independent expected counts for every group.
 
-| Движок | A, мс | A, МиБ/с | B, мс | B, МиБ/с |
+| Engine | A ms | A MiB/s | B ms | B MiB/s |
 |---|---:|---:|---:|---:|
-| BloodLog, 4 части | 52,118 | 3 010,37 | 61,103 | 2 567,71 |
-| BloodLog, 1 часть | 145,786 | 1 076,20 | 188,566 | 832,04 |
+| BloodLog, 4 partitions | 52,118 | 3 010,37 | 61,103 | 2 567,71 |
+| BloodLog, 1 partition | 145,786 | 1 076,20 | 188,566 | 832,04 |
 | DuckDB 2.0.1 | 62,604 | 2 506,15 | 40,959 | 3 830,53 |
 | Polars 2.2.0 | 65,963 | 2 378,53 | 67,521 | 2 323,64 |
 | jq 1.7.1 | 1 729,336 | 90,73 | 1 998,899 | 78,49 |
 
-В таблице приведены медианы пяти замеров после одного прогрева каждого инструмента. Порядок инструментов перемешивается с фиксированным seed. Доступны [все замеры A](results/count-darwin-arm64.json) и [все замеры B](results/group-darwin-arm64.json), включая версии, SHA-256 входа и бинарника. Знаменатель скорости — физический размер одного файла, делённый на медиану времени. Один МиБ равен 1 048 576 байтам.
+Medians of five seeded, shuffled runs after one warm-up per tool. [A](results/count-darwin-arm64.json) and [B](results/group-darwin-arm64.json) include versions and hashes. Rates use physical bytes divided by median elapsed time and 1,048,576 bytes per MiB.
 
-Условия сравнения различаются. BloodLog и jq запускаются отдельными процессами с учётом старта и разбора ответа. DuckDB и Polars вызваны через уже загруженные Python-библиотеки с лимитом четыре потока. DuckDB читает явно заданные нужные столбцы, Polars использует `scan_ndjson`, подсказки типов и streaming engine. Потоки BloodLog — верхняя граница разбиения одного пакета. Проверяются одинаковые конечные ответы. Чтение из холодного кэша, запись больших результатов и исполнение Sigma здесь не измерялись.
+BloodLog and jq include process startup. DuckDB and Polars use loaded Python modules with declared types.
 
-Отдельно `ripgrep 16.0.0` подсчитал буквальный фрагмент `"event_id":4688,` за 22,506 мс. Поиск зависит от пробелов, положения запятой и формата сериализации. На этом генераторе ответ совпадает. Это самостоятельная оценка текстового поиска без разбора JSON.
+Ripgrep 16.0.0 took 22.506 ms for a literal substring dependent on whitespace and serialization. It did not parse JSON.
 
 ```sh
-# Из корня репозитория
+# From the checkout root
 make bootstrap
 make
 make bench-deps
 make bench
-# Или отдельно
+# Or separately
 .venv/bin/python bench/compare.py --rows 1000000 --runs 5 --threads 4
 .venv/bin/python bench/compare.py --rows 1000000 --runs 5 --threads 4 --workload group
 ```
 
-`jq` и `rg` участвуют при наличии в PATH. Скрипт не устанавливает их в систему.
+jq and rg are optional executables on PATH. The script does not install them.
 
-Чтобы собрать автономную HTML-страницу из зафиксированных JSON, выполните `python3 bench/report.py > build/benchmarks.html` из корня проекта после сборки. Скрипт проверяет идентичность входных данных для A и B и контрольную сумму измеренного бинарника во всех трёх замерах.
+Run `python3 bench/report.py > build/benchmarks.html` to render the stored aggregates offline.
 
-## Файл больше RAM
+## Larger than RAM
 
-[Генератор](oversized.py) записал на диск обычный файл 17 ГиБ из повторений блока 1 МиБ, 4 096 строк по 256 байт на блок. Затем был выполнен один проход `bloodlog count -w 'event_id=1' -j 4 --stats`. Файл содержал 71 303 168 записей. Результат 8 912 896 совпал с точным расчётом, неверных записей не было.
+[Generator](oversized.py) repeated a 1 MiB block with 4,096 rows of 256 bytes to 17 GiB. One `bloodlog count -w 'event_id=1' -j 4 --stats` pass returned exactly 8,912,896 hits on 71,303,168 valid rows.
 
-[Исходный результат](results/large-darwin-arm64.json) содержит 14,146 секунды по монотонным часам, 1 230,60 МиБ/с и пиковый RSS 4 603 904 байта, около 4,39 МиБ. Время подготовки входа не входит в запрос. RSS собран через `wait4` только для дочернего процесса BloodLog. В нём нет файлового кэша ОС и генератора. Файл только что записан, принудительного сброса кэшей не было. Повторяющийся блок и простой фильтр хорошо подходят для проверки потокового прохода. По ним нельзя предсказывать расход памяти больших наборов Sigma, высококардинальных групп или PyArrow.
+[Result](results/large-darwin-arm64.json) was 14.146 s, 1,230.60 MiB/s, 4,603,904 bytes peak child RSS via wait4. Generation and OS page cache are excluded. No cache flush. Large rule packs, high cardinality and Arrow have different memory costs.
 
 ```sh
-# Требует свободного места под 17 ГиБ данных и ещё 12 ГиБ запаса.
-# Скрипт удаляет временный файл после проверки.
+# Requires 17 GiB plus 12 GiB free
+# Temporary file is removed after verification
 .venv/bin/python bench/oversized.py --gib 17 --threads 4
 ```
 
-На машине с большим объёмом памяти подберите `--gib` выше физической RAM. В отчёте сравнение размеров отражается в `larger_than_ram`.
+Use --gib above physical RAM and check larger_than_ram on bigger machines.
 
-## EVTX и независимые инструменты
+## EVTX comparison
 
-### Крупный файл
+### Large sample
 
-В этом разделе приведены замеры на Apple M4. [Security из репозитория evtx](https://github.com/omerbenamram/evtx/blob/397a868cfbf49baddd23c166e5f085c3bca0dcee/samples/security_big_sample.evtx) занимает 31 526 912 байт. SHA-256 исходника — `b3f8498d8a99740f7381518fd332cbb67c0bfed0a5b4320d407e485b3ee682fb`. Каждый запуск [скрипта](evtx_throughput.py) проверяет вход и полную гистограмму. Все 36 значений Event ID и их частоты совпали. Получено 62 031 событие, из них 22 517 с ID 5156. В консоли Hayabusa отдельно указано 62 032, сумма его строк CSV равна 62 031. Причину расхождения счётчика консоли не устанавливали.
+[Security sample](https://github.com/omerbenamram/evtx/blob/397a868cfbf49baddd23c166e5f085c3bca0dcee/samples/security_big_sample.evtx), 31,526,912 bytes, SHA-256 `b3f8498d8a99740f7381518fd332cbb67c0bfed0a5b4320d407e485b3ee682fb`. The [M4 harness](evtx_throughput.py) checks all 36 frequencies. The histogram totals 62,031 including 22,517 ID 5156 records. Hayabusa console reported 62,032 while CSV summed to 62,031. Cause unknown.
 
-| Команда на оригинале, задан параллелизм 4 | Процесс, с | Вместе с подсчётом, с |
+| Original input, parallelism 4 requested | Process s | Including count s |
 |---|---:|---:|
 | BloodLog 0.2 `--group-by EventID --stats` | 0,319496 | 0,319867 |
 | Hayabusa 4.5.2 `eid-metrics -q -Q -K -V` | 0,375421 | 0,375614 |
 | Chainsaw 2.18.1 `search --jsonl -q -t 'Event.System.EventID: >0'` | 0,644924 | 0,885012 |
 
-Это медианы пяти запусков в перемешанном порядке. Время процесса включает старт и запись результата. BloodLog и Hayabusa выдают агрегаты. Для Chainsaw измерены выгрузка всех совпавших событий и отдельное сведение JSONL в Python. Второй столбец времени включает преобразование ответа каждого инструмента в `Counter`. Сравнение отвечает только на вопрос о времени получения гистограммы. Движки могут использовать общие библиотеки разбора. Семантика детектов Hayabusa и Chainsaw здесь не проверялась.
+Five shuffled launches per tool. Counting exported records separately includes the Python Counter where required.
 
-Каждому инструменту передан параметр параллелизма 4. В измеренной сборке BloodLog этот параметр ограничивал число частей запроса и глубину очереди блоков, а число рабочих потоков Rayon могло быть больше четырёх. Поэтому таблица не устанавливает преимущество при равном бюджете CPU. Начиная с `dbfa19e` пул разбора BinXML ограничен явно. Отдельно работают поток чтения и до четырёх частей запроса. При проверке с `RAYON_NUM_THREADS=9` и тремя запрошенными потоками тест подтвердил имена всех трёх. Для следующих измерений скрипт дополнительно учитывает пользовательское и системное время дочерних процессов и время CPU сведения результата.
+Four requested workers do not guarantee identical concurrency. The Mac measurement predates the explicit EVTX pool limit.
 
-[Отдельная проверка в Linux](evtx_workers.py) читает имена потоков запущенного дочернего процесса через `/proc` с интервалом до следующей выборки около 10 мс. При `RAYON_NUM_THREADS=9` и `-j 1` блоки разбирал сам поток чтения, отдельных `evtx-chunk-*` не было. При `-j 2` и `-j 4` наблюдались соответственно два и четыре разных рабочих потока разбора. Во всех трёх случаях декодер прочитал 62 031 запись на [arm64](results/evtx-workers-linux-arm64.json) и [x86_64](results/evtx-workers-linux-x86_64.json). Число имён не измеряет одновременную загрузку ядер.
+[Linux worker check](evtx_workers.py) inspects /proc and tests worker settings.
 
-**Сравнение версий BloodLog.** Прежний адаптер Python отказывается читать оригинал из-за CRC данных в заранее выделенном пустом блоке № 480. Версия 0.2 распознаёт проверенную структуру такого блока и сохраняет проверку CRC блоков с данными. Для парного замера скрипт создаёт временную копию с пересчитанными двумя CRC в последнем пустом блоке. Проверяется побайтовая неизменность всех предшествующих блоков. С учётом сведения результата на этой копии прежняя версия заняла 0,849740 с, новая — 0,330569 с. Разница в 2,57 раза. Исходный журнал не меняется. [Все повторы и гистограмма](results/evtx-throughput-darwin-arm64.json) содержат хеши обеих версий файла.
+The old Python adapter rejected empty preallocated chunk 480. Version 0.2 recognizes the empty sentinel while validating populated chunks. A disposable copy recalculated only the final empty chunk CRCs, checking all earlier bytes. Paired times including counting were 0.849740 and 0.330569 seconds. [Hashes and repetitions](results/evtx-throughput-darwin-arm64.json).
 
-[Отдельная сверка](evtx_parity.py) декодирует 447 исходных файлов SigmaHQ и полный крупный файл. На 477 и 62 031 записях соответственно совпали все поля, типы JSON, порядок и позиции в источнике в режимах `-j 1` и `-j 4`. Локальный модуль Rust `evtx 0.17.0` читал оригиналы. Контрольный [Python-путь](evtx_reference.py) использовал `evtx 0.18.0`, для большого файла ему передана описанная выше копия. [В результате](results/evtx-parity.json) сохранены хеши канонических событий.
+[Parity checks](evtx_parity.py) matched fields, JSON types, order and positions on 477 and 62,031 records at -j 1 and -j 4. Rust evtx 0.17.0 read originals. The [Python reference](evtx_reference.py) used evtx 0.18.0 with the large-file copy. See [canonical hashes](results/evtx-parity.json).
 
 ```sh
 make evtx bench-deps
@@ -229,7 +229,7 @@ curl -fsSL https://raw.githubusercontent.com/omerbenamram/pyevtx-rs/b9ab502b596c
 curl -fsSL https://raw.githubusercontent.com/omerbenamram/evtx/397a868cfbf49baddd23c166e5f085c3bca0dcee/samples/security_big_sample.evtx \
   -o .local/v02/security_big_sample.evtx
 make verify-evtx
-# Дополнительная проверка на Linux с /proc
+# Additional Linux /proc control
 python3 bench/evtx_workers.py .local/v02/security_big_sample.evtx
 .venv/bin/python bench/evtx_parity.py .local/sigma --security .local/v02/security_big_sample.evtx
 .venv/bin/python bench/evtx_throughput.py --sample .local/v02/security_big_sample.evtx \
@@ -237,38 +237,38 @@ python3 bench/evtx_workers.py .local/v02/security_big_sample.evtx
   --baseline "$old/bloodlog"
 ```
 
-Для тестов можно задать другие пути через `BLOODLOG_TEST_EVTX` и `BLOODLOG_TEST_BIG_EVTX`. При отсутствии этих файлов тесты реальных примеров будут пропущены. Проверки синтетического заголовка, оборванных данных и загрузки модуля выполняются локально. Переменная `old` выше указывает на сборку предыдущей версии из раздела SigmaHQ.
+Override fixture paths with BLOODLOG_TEST_EVTX and BLOODLOG_TEST_BIG_EVTX.
 
-### Короткий контроль
+### Short control
 
-На [семизаписном файле из pyevtx-rs](https://github.com/omerbenamram/pyevtx-rs/blob/b9ab502b596caad46f888a034299903c7acf4810/samples/Security_short_selected.evtx) BloodLog, [Chainsaw 2.18.1](https://github.com/WithSecureOpenSource/chainsaw/releases/tag/v2.18.1) и [Hayabusa 4.5.2](https://github.com/Yamato-Security/hayabusa/releases/tag/v4.5.2) дали одинаковые [частоты Event ID](results/evtx-darwin-arm64.json). Событие 5152 встретилось дважды, 4611, 4776, 4625, 5157 и 4673 — по одному разу. Выборка слишком мала для выводов о скорости или полноте детектирования. Не предполагается независимость всех внутренних библиотек декодирования.
+On the [seven-record sample](https://github.com/omerbenamram/pyevtx-rs/blob/b9ab502b596caad46f888a034299903c7acf4810/samples/Security_short_selected.evtx), BloodLog, Chainsaw 2.18.1 and Hayabusa 4.5.2 matched [all six frequencies](results/evtx-darwin-arm64.json). This small case tests reading only.
 
 ```sh
 .venv/bin/python bench/evtx_compare.py
-# Для сверки с установленными инструментами
+# Compare installed tools
 .venv/bin/python bench/evtx_compare.py --chainsaw /path/to/chainsaw --hayabusa /path/to/hayabusa
 ```
 
-Скрипт загружает только закреплённый публичный образец, проверяет SHA-256 и работает во временном каталоге. `--sample PATH` позволяет использовать локальную копию без сети. Сторонние бинарники и их конфигурации в репозиторий не входят.
+The harness verifies a pinned public sample. Supply --sample PATH for a local copy.
 
-## Регрессии SigmaHQ
+## SigmaHQ regressions
 
-[Проверяющий скрипт](sigma_regression.py) использует [SigmaHQ/sigma на ревизии 7e5653f](https://github.com/SigmaHQ/sigma/tree/7e5653f48a85fd2e12f79f2ead7451776e49dce0). В первой фазе `sigma-check` проверяет все YAML-файлы заданного каталога. Во второй фазе для каждого объявленного EVTX-теста запускается `sigma -j 1 --strict-source` на соответствующем правиле и файле. ID правила сверяется с метаданными, именем файла и результатом. Декодер должен успешно завершить чтение без пропущенных неверных записей.
+The [harness](sigma_regression.py) checks [SigmaHQ](https://github.com/SigmaHQ/sigma/tree/7e5653f48a85fd2e12f79f2ead7451776e49dce0) with sigma-check and separate strict-source EVTX executions.
 
-| Каталог | Скомпилировано | EVTX-тесты | Записи | Совпадения | Задан точный счётчик |
+| Directory | Compiled | EVTX cases | Rows | Hits | Exact count |
 |---|---:|---:|---:|---:|---:|
-| [rules](results/sigma-main.json) | 3 163 из 3 163 | 447 из 447 | 477 | 468 | 423 |
-| [rules-emerging-threats](results/sigma-emerging.json) | 475 из 475 | 15 из 15 | 21 | 16 | 10 |
-| [rules-threat-hunting](results/sigma-hunting.json) | 141 из 141 | 12 из 12 | 12 | 12 | 11 |
-| Всего | 3 779 из 3 779 | 474 из 474 | 510 | 496 | 444 |
+| [rules](results/sigma-main.json) | 3,163/3,163 | 447/447 | 477 | 468 | 423 |
+| [rules-emerging-threats](results/sigma-emerging.json) | 475/475 | 15/15 | 21 | 16 | 10 |
+| [rules-threat-hunting](results/sigma-hunting.json) | 141/141 | 12/12 | 12 | 12 | 11 |
+| Total | 3,779/3,779 | 474/474 | 510 | 496 | 444 |
 
-Для двух правил из `rules-emerging-threats` статическая проверка требует значение `%known_cdcs%`. Скрипт передаёт `--define known_cdcs=demo.invalid` только во время этой проверки. При обычном запуске без явного значения движок отклонит два правила. В EVTX-запусках подстановка не используется.
+Two emerging rules used known_cdcs=demo.invalid for static compilation only.
 
-Если в метаданных задан `match_count`, тест требует точного равенства, включая отсутствие лишних совпадений. В оставшихся 30 примерах проверяется хотя бы одно совпадение. Эти положительные примеры проверяют конкретные пары правила и журнала. По ним нельзя установить частоту ложных срабатываний, полную эквивалентность pySigma или правильность всех 3 779 правил.
+A declared match_count requires exact equality. Other cases check presence only.
 
-В отдельном проходе с `--whole-pack` все 3 163 правила из `rules` были загружены одновременно. Для всех 447 файлов совпали счётчики и номера записей целевого правила при запуске по отдельности и всем пакетом. Сквозной номер сверялся с суммой числа предыдущих событий и номера записи внутри файла. В сумме это 468 совпадений целевых правил на 477 событиях. Ещё 383 совпадения относятся к другим правилам. Для этих пар у нас нет эталонной классификации.
+Whole-pack replay matched target counts and positions for 447 files and 468 intended hits. The other 383 hits have no independent classification.
 
-В той же проверке есть 12 синтетических примеров для разбора ложных срабатываний. При фиксированном `User` для каждого из двух типов событий меняется только `ParentUser`. В обоих режимах Sigma правило о другом пользователе срабатывает на отсутствующем поле и отличающейся строке. Оно исключает равное значение, явный `null`, пустую строку и `"-"`. Результат см. в `whole_pack.parent_user_controls`.
+Twelve synthetic controls explore missing fields, nulls and placeholder values in parent-user filtering.
 
 ```sh
 git clone --filter=blob:none https://github.com/SigmaHQ/sigma.git .local/sigma
@@ -280,17 +280,17 @@ done
 .venv/bin/python bench/sigma_regression.py .local/sigma --whole-pack
 ```
 
-Скрипт проверяет закреплённую ревизию и чистоту соответствующих путей. В результатах сохраняются агрегаты и ID неудачных случаев. Публичные журналы и сами правила в BloodLog не копируются.
+The script checks the pinned revision and clean inputs before evaluation.
 
-## Linux auditd и дерево процессов
+## Linux auditd and process trees
 
-В одноразовой Ubuntu 24.04 arm64 с ядром 6.8.0-117-generic и тремя виртуальными CPU записаны системные вызовы непривилегированного пользователя. В [первой трассе](results/arm64-audit-linux.json) 22 физических записи содержат четыре `SYSCALL`, три `EXECVE`, семь `PATH`, четыре `CWD` и четыре `PROCTITLE`. Сборка дала четыре события. Три вызова имели номер 221, один — 281. Проверены значение `arch=c00000b7`, пробелы, кириллица, запуск по файловому дескриптору и один неудачный запуск. В дереве три узла и две ссылки на родителя. В этой трассе не было `EOE`, поэтому все группы закрылись при EOF. Явное завершение, таймаут и чередование ключей отдельно проверяются в CLI.
+[Isolated Ubuntu 24.04 arm64](results/arm64-audit-linux.json), kernel 6.8.0-117-generic, three vCPUs. Twenty-two records assembled into four events for syscalls 221 and 281. Cases cover spaces, Unicode, file descriptors and a failed launch. Three nodes and two parent links. Without EOE the assembler drained at EOF.
 
-Ещё [две реальные трассы](results/arm64-split-argv.json) содержат 39 и 20 записей. Сравнение с исходными аргументами подтвердило сборку четырёх длинных hex-строк до 11 448 исходных байт и двух аргументов в кавычках по 3 800 символов. Для hex ядро записало в `aN_len` длину кодированного представления. В частности, строка из 10 111 байт заняла 20 222 символа. Подстроки в кавычках, похожие на hex, остаются текстом.
+[Two traces](results/arm64-split-argv.json) exercise split arguments and length metadata.
 
-В [повторном опыте с обогащённым журналом](results/arm64-audit-enriched.json) выбраны четыре новые трассы из чистой гостевой системы с `log_format = ENRICHED`. Они содержат 22, 39, 20 и 12 строк. Все 93 исходные строки сверены с 14 собранными событиями по физическим номерам и `raw`. Выдача при `-j 1` и `-j 3` совпала. В четвёртом запуске отдельно проверены два аргумента, заканчивающиеся на обратную косую черту, кавычка внутри строки, знак равенства, пустой аргумент и кириллица. После разделителя `0x1D` получили по два поля `ARCH`, `SYSCALL` и `UID`, а также четыре `OUID`. Эти поля не попали в предыдущие значения. После снятия временного правила `auditctl -l` вернул `No rules`.
+The enriched rerun used log_format = ENRICHED. See the saved [aggregates](results/).
 
-[Сценарий проверки](audit_arm64.py) сам не меняет правила аудита. В изолированной тестовой системе с аудитом `execve` и `execveat` для выделенного непривилегированного UID запустите отдельно каждый стимул. Для каждого сохраните только строки своего запуска, включая родительский `python3`. Выберите полные `timestamp:serial` из его `SYSCALL` и строк детей, затем все связанные строки журнала в исходном порядке по этим идентификаторам. Ключ правила аудита может отсутствовать на `EXECVE` и `PATH`, поэтому фильтрации только по ключу недостаточно.
+The [script](audit_arm64.py) expects preconfigured auditing for execve and execveat. Run only on an isolated test system.
 
 ```sh
 python3 bench/audit_arm64.py --stimulus
@@ -301,18 +301,18 @@ python3 bench/audit_arm64.py --stimulus-enriched
 python3 bench/audit_arm64.py /path/to/selected.audit
 python3 bench/audit_arm64.py --split /path/to/hex.audit /path/to/quoted.audit
 python3 bench/audit_arm64.py --enriched /path/to/enriched.audit
-# Полная сверка при log_format = ENRICHED во всех четырёх запусках
+# Verify all four runs under log_format = ENRICHED
 python3 bench/audit_arm64.py --suite /path/to/selected.audit /path/to/hex.audit \
   /path/to/quoted.audit /path/to/enriched.audit
 ```
 
-В Git входят агрегаты и [синтетический пример](../examples/arm64.audit) без содержимого гостевых журналов. Для локальной проверки примера достаточно `./bloodlog tree -f tree examples/arm64.audit`.
+Git stores aggregates and a [synthetic example](../examples/arm64.audit). Keep raw traces private.
 
-## Загрузка в BloodDB
+## BloodDB import
 
-[Проверка](blooddb_diff.py) запускает настоящий `blooddb 0.4.1-experimental` в отдельном временном каталоге. Ветви инициализируются от пустой версии. Для двух наборов Sigma получены по шесть документов, одно добавление, одно удаление и три изменения. Повтор исходного набора даёт ноль изменений. Две копии одного набора VRL в каталогах с разными именами также дают пустой diff.
+The [test](blooddb_diff.py) uses a real disposable BloodDB database. The historical version was 0.4.1.
 
-В полном прогоне по 447 EVTX все 851 документа уникальны. Загрузка через `import --id-field id` при `-j 1` и через `batch --atomic` при `-j 4` даёт одинаковое содержимое веток. Ещё 13 документов содержат результаты окон и VRL. Проверка целостности БД завершилась успешно. Отдельный тест заменяет второй входной файл копией с исходными размером и временем модификации между проходами. Скрипт замечает смену inode и останавливается без выдачи diff. Сохранены [сводка](results/blooddb-diff.json) и [контракт формата](../docs/blooddb.md).
+All 851 documents across 447 EVTX files had unique IDs. Import and atomic batch gave identical branch contents.
 
 ```sh
 make verify-blooddb
@@ -320,9 +320,9 @@ make verify-blooddb
   --blooddb ../blooddb/build/blooddb
 ```
 
-## Сборка и санитайзеры
+## Build and sanitizers
 
-На macOS arm64, Ubuntu arm64 и Ubuntu x86_64 в WSL2 успешно выполнены 59 тестов Blood, 39 проверок основного CLI, 26 проверок VRL, 4 проверки EVTX и 17 тестов Rust. Это **145 тестов на каждой системе** без пропусков. На x86_64 также повторены 474 сценария SigmaHQ и проверка 851 совпадения после VRL. Результаты совпали с [сохранённой сверкой](results/vrl-sigma-replay.json) и отчётами по двум дополнительным каталогам правил. Отдельно запущены `make verify-embed`, оба режима `blood test --release --guard` и `blood test --release`. На Mac проверена также сборка из архива Git в пустом каталоге. Для контрольных файлов EVTX нужны оба образца из раздела выше. На macOS дополнительно выполнены `blood check`, `blood lint`, `cargo fmt --check` и `cargo clippy --release --locked --all-targets -- -D warnings` для обоих модулей. Рекомендации линтера Blood относятся к зависимостям `regex` и `csv`.
+Historical verification included macOS arm64, Ubuntu arm64 and Ubuntu x86_64 under WSL2. Run current checks from the checkout.
 
 ```sh
 make verify verify-vrl verify-evtx verify-embed
@@ -330,22 +330,22 @@ scripts/check-sanitizers.sh asan
 scripts/check-sanitizers.sh ubsan
 ```
 
-На Mac с LLVM 22 каждый прогон без исключений прошёл 59 тестов Blood и 69 проверок CLI. На Linux x86_64 UBSan прошёл те же 128 проверок без исключений. Временная инструментированная сборка включает код Blood и загрузчики на C. Модули Rust подключались в обычной release-сборке, для них использовались отдельные тесты Cargo.
+Mac LLVM 22 completed the historical 59 Blood tests without suppressions.
 
-### Отдельная диагностика Linux
+### Linux diagnostics
 
-На Ubuntu 24.04 x86_64 в WSL2 с Clang 18.1.3 строгий ASan прошёл 58 из 59 тестов Blood. На `parallel query via command entry` LeakSanitizer сообщил о 221 184 байтах в трёх выделениях. Скрипт остановился до запуска CLI. В [отдельной диагностике без исключений](results/lsan-blood-linux-x86_64.json) параллельный CLI при `-j 3` и программа из 1 000 вызовов `std.tasks.par_map` без BloodLog дали одинаковые 323 640 байт. Это четыре очереди по 73 728 байт и 28 728 байт телеметрии. На 1, 32 и 128 МиБ число байт в отчёте CLI одинаково. При `-j 1` на 1 МиБ отчёта об утечках нет. Число частей запроса не задаёт размер всех внутренних пулов Blood.
+On Ubuntu 24.04 x86_64 WSL2 with Clang 18.1.3, LeakSanitizer reported about 323 KiB on parallel execution and none with -j 1.
 
-На Ubuntu 24.04 arm64 с Clang 18.1.3 **проверка без исключений сообщает об утечках в среде Blood 0.0.19**. В тесте `parallel query via command entry` LeakSanitizer отметил 221 184 байта. В CLI при `-j 3` отчёт включает три очереди по 73 728 байт и 28 728 байт буферов телеметрии. Всего 249 912 байт после 1, 32 и 128 пакетов по 1 МиБ. С одним пакетом при `-j 1` отчёт пуст. На этих объёмах роста не обнаружено. Поведение при длительной работе за пределами опыта не проверялось.
+Ubuntu 24.04 arm64 with Clang 18.1.3 reported about 249 KiB under the same conditions. These measurements apply to Blood 0.0.19.
 
-[Минимальный пример](linux_lsan.py) запускает 1 000 вызовов `std.tasks.par_map` отдельной программой на Blood без импорта BloodLog. На каждой системе программа воспроизвела те же три места выделения и тот же общий размер, что и её параллельный CLI. [Агрегаты без исключений](results/lsan-blood-linux-arm64.json) содержат фактические коды выхода процессов. Значение `23` задано в диагностике как код LeakSanitizer при обнаружении утечки. Сам скрипт собирает отчёт и отклоняет незнакомые места или размеры выделений.
+The [standalone control](linux_lsan.py) ran std.tasks.par_map 1,000 times without BloodLog and reproduced three allocation sites and the same total on each host. [Unsuppressed results](results/lsan-blood-linux-arm64.json) preserve exit codes. Code 23 indicates a detected leak. Unknown sites or sizes fail the harness.
 
 ```sh
-# На Linux требуются libclang-rt и llvm-symbolizer для используемой версии Clang.
+# Linux requires matching libclang-rt and llvm-symbolizer
 ASAN_SYMBOLIZER_PATH=/usr/bin/llvm-symbolizer-18 python3 bench/linux_lsan.py
 ```
 
-Для дополнительного прогона ASan на Ubuntu из проверки утечек исключили только три обнаруженные функции [пула](https://github.com/anomalyco/blood/blob/v0.0.19/std/rt/sync.blood) и [телеметрии](https://github.com/anomalyco/blood/blob/v0.0.19/std/sys/telemetry.blood). На arm64 до расширения набора прошли 59 тестов Blood и 67 проверок CLI. На x86_64 прошли 59 тестов Blood и 69 проверок CLI. Исключения применялись только к дополнительным прогонам. В стандартной команде и бинарнике BloodLog они отсутствуют.
+Additional ASan runs excluded only the three known [pool](https://github.com/anomalyco/blood/blob/v0.0.19/std/rt/sync.blood) and [telemetry](https://github.com/anomalyco/blood/blob/v0.0.19/std/sys/telemetry.blood) sites. ARM64 passed 59 native and 67 CLI tests, x86_64 passed 59 and 69. The normal executable and default commands contain no suppressions.
 
 ```sh
 supp=$(mktemp)

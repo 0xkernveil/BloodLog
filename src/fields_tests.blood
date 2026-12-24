@@ -8,7 +8,7 @@ test "field paths prefer exact keys and preserve wire types" {
 }
 
 test "text lookup decodes JSON escapes" {
-    let doc = std.json.Doc.parse(r#"{"s":"\u0410\n"}"#)?
+    let doc = std.json.Doc.parse(r#"{"s":"\u00C9\n"}"#)?
     let .Some(s) = text_field(doc.root(), field("s")?) else { assert false; return }
-    assert s == "А\n"
+    assert s == "É\n"
 }

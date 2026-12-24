@@ -14,6 +14,7 @@ priv struct Span {
 }
 
 priv struct Partial {
+    priv pairs: Map<str, u64> = Map.new()
     priv sigma_candidates: u64 = 0
     priv sigma_pruned: u64 = 0
     priv vrl: VrlStats = VrlStats {}
@@ -34,6 +35,8 @@ priv struct Partial {
 }
 
 priv struct Reducer {
+    priv pairs: Set<str> = Set.new()
+    priv distinct_counts: Map<str, u64> = Map.new()
     priv sigma_candidates: u64 = 0
     priv sigma_pruned: u64 = 0
     priv writer: Writer
@@ -127,10 +130,15 @@ priv fn collect_row(mut part: Partial, plan: Plan, row: std.json.DocNode, raw: [
         return
     }
     part.matched += 1
-    if plan.action == .Count { return }
+    if plan.action == .Count {
+        if plan.sql_distinct is .Some(k) { collect_distinct(mut part, plan, row, "", k) }
+        return
+    }
     if plan.action == .Group {
-        let key = make_key(row, plan.groups, interval)
-        if !add_group(mut part.groups, mut part.key_bytes, key, 1, plan.max_keys) { part.error = GROUP_LIMIT }
+        let key = if plan.timeline { "${iso(interval ?? 0)}${make_key(row, plan.groups, .None)}" }
+            else { make_key(row, plan.groups, interval) }
+        if !add_group(mut part.groups, mut part.key_bytes, key, 1, plan.max_keys) { part.error = GROUP_LIMIT; return }
+        if plan.sql_distinct is .Some(k) { collect_distinct(mut part, plan, row, key, k) }
         return
     }
     if part.matched > plan.limit { return }
@@ -228,6 +236,7 @@ priv fn merge_part(mut state: Reducer, plan: Plan, part: Partial, name: str, off
             fail Problem { message: GROUP_LIMIT }
         }
     }
+    if plan.sql_distinct.is_some() { merge_distinct(mut state, plan, part)? }
     state.detections += part.detections
     state.sigma_candidates += part.sigma_candidates
     state.sigma_pruned += part.sigma_pruned
@@ -269,7 +278,10 @@ priv fn batch_as(mut state: Reducer, plan: Plan, bytes: [u8], name: str, mut off
 priv fn finish_query(mut state: Reducer, plan: Plan) -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
     if plan.output == .Tree { draw_tree(mut state.writer, state.forest.outline)? }
     if plan.action == .Count {
-        emit(mut state.writer, "{\"count\":${state.matched}}")?
+        let values = aggregates(plan, state.matched, state.pairs.len())
+        emit(mut state.writer, "{$values}")?
+    } else if plan.timeline {
+        emit_timeline(mut state, plan)?
     } else if plan.action == .Group {
         emit_groups(mut state, plan)?
     }

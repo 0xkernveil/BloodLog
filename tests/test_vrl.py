@@ -186,7 +186,7 @@ class Vrl(unittest.TestCase):
             try:
                 with selectors.DefaultSelector() as selector:
                     selector.register(p.stdout, selectors.EVENT_READ)
-                    for event in ("ALICE", "БОБ"):
+                    for event in ("ALICE", "BOBÉ"):
                         p.stdin.write((event + "\n").encode())
                         p.stdin.flush()
                         self.assertTrue(selector.select(timeout=6), "VRL blocked until EOF")
@@ -230,7 +230,7 @@ class Vrl(unittest.TestCase):
     def test_differential_native_conditions(self):
         rng = random.Random(4901)
         values = [None, False, True, 0, 1, 42, -7, 2**53 + 1, 2**63 - 1, 2**63,
-                  "1", "x", "Боб", "a\tb", 'q"uote', "☕", "1.0", "💡", "s\\e", 1.0, -0.5,
+                  "1", "x", "Zoë", "a\tb", 'q"uote', "☕", "1.0", "💡", "s\\e", 1.0, -0.5,
                   [], [42], {"x": 1}, {"x": "x"}]
         rows = [{"id": i, "n.x": "x", "n": {"x": rng.choice(values)}, "x": rng.choice(values)}
                 for i in range(1500)] + [{}, {"x": None}, {"n": None}, {"n.x": 42}]
@@ -245,7 +245,7 @@ class Vrl(unittest.TestCase):
         source.write_text(raw, encoding="utf-8")
         for expr in [
             '.x == null', '.x != null', 'exists(.x)', '!exists(.x)', '.x == true', '.x != false',
-            '.x == 0', '.x == 1', '.x == -7', '.x == 9007199254740991', '.x == "Боб"',
+            '.x == 0', '.x == 1', '.x == -7', '.x == 9007199254740991', '.x == "Zoë"',
             r'.x == "a\tb"', ".x == s'1'", '.n.x == null', '.n.x == 42', '."n.x" == "x"',
             'exists(.n.x) && (.n.x == 1 || .n.x == 42)', '!(.n == null) && .x != false',
             '(.x == "x" || .x == 1) && (exists(.n.x) || .n == null)',

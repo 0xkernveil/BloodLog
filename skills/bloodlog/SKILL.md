@@ -1,13 +1,27 @@
 ---
 name: bloodlog
-description: Use BloodLog through its CLI for local streaming log analysis across NDJSON, JSON, CSV, raw text, Syslog, Linux auditd, Parquet and Windows EVTX — including in-process VRL remapping/rules, indexed Sigma detection, temporal correlation windows, process trees, and versioned before/after rule diffing with BloodDB.
+description: Use BloodLog through its CLI for local streaming log analysis across NDJSON, JSON, CSV, raw text, Syslog, Linux auditd, Parquet and Windows EVTX — including UTC timeline histograms, exact distinct counts, read-only MCP, in-process VRL remapping/rules, indexed Sigma detection, temporal correlation windows, process trees, and versioned before/after rule diffing with BloodDB.
 ---
 
 # BloodLog
 
 Stream, normalize, detect and correlate local event logs without a server or prior database import. Runs on files larger than RAM with bounded memory, deterministic ordering, and verifiable source row provenance.
 
-**v0.2.0 experimental** · Tested on macOS arm64, Ubuntu 24.04 arm64 and Ubuntu 24.04 x86_64 (WSL2) with pre-alpha Blood 0.0.19. In a checkout, run `make bootstrap && make` once (plus `make evtx` and `make vrl` if you need Windows EVTX or VRL), then `./bloodlog --help`. The [checked workflow](examples/agent_workflow.sh) uses only synthetic fixtures from the checkout.
+**v0.3.0 experimental** · CI targets macOS arm64 and Ubuntu 24.04 arm64 and x86_64 with pre-alpha Blood 0.0.22. In a checkout, run `make bootstrap && make` once (plus `make evtx` and `make vrl` if you need Windows EVTX or VRL), then `./bloodlog --help`. The [checked workflow](examples/agent_workflow.sh) uses only synthetic fixtures from the checkout.
+
+## Timeline and exact distinct counts
+
+```sh
+./bloodlog timeline --bucket 5m --where 'event=failure' --group-by host examples/auth.ndjson
+./bloodlog timeline --bucket 1m --format json examples/auth.ndjson
+./bloodlog query 'SELECT host, count(*), count(DISTINCT user) FROM logs GROUP BY host ORDER BY count DESC' examples/auth.ndjson
+```
+
+Timeline orders occupied UTC buckets even for out-of-order inputs. Choose `1m`, `5m`, `15m`, `1h` or `1d`. Text bars scale to the busiest interval. JSON and NDJSON include `bucket_start`, `count` and optional per-group counts. A missing time fails after filtering unless you request `--skip-invalid`.
+
+`count_distinct` excludes missing and null values. Repeated values in different files count once per group. The defaults allow 100,000 group keys and 100,000 distinct group/value pairs with a combined 64 MiB encoded key budget per reducer or worker. Set `--max-keys` and `--max-distinct` to lower these limits. Overflow fails explicitly.
+
+The [read-only MCP server](../../mcp/README.md) exposes seven local tools with Python's standard library. The [offline suite example](../../examples/blood-suite/README.md) checks two [BloodTriage](https://github.com/0xkernveil/BloodTriage) model signals and compares rule revisions with [BloodDB](https://github.com/0xkernveil/BloodDB).
 
 ## Before touching logs
 

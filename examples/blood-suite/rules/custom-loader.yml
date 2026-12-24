@@ -1,0 +1,13 @@
+title: Model configuration requests a custom loader
+id: 6fb57337-517b-4ce8-994e-92789ce9c39c
+status: test
+description: Review the mapped loader and pin its revision before granting code execution.
+logsource:
+  product: blood_triage
+detection:
+  selection:
+    schema: blood-triage/v1
+    format: Model config
+    findings.0.id: model.custom_code
+  condition: selection
+level: medium

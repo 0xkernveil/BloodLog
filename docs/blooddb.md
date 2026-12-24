@@ -1,17 +1,17 @@
-# Сравнение наборов детектов через BloodDB
+# Compare rule packs with BloodDB
 
-Один и тот же журнал можно прогнать через две версии правил и получить список добавленных, удалённых и изменённых срабатываний. BloodLog формирует JSONL. Локальный BloodDB хранит версии документов и вычисляет разницу. Для обычного поиска или экспорта BloodDB устанавливать не нужно.
+Replay the same immutable log against two rule revisions. Stable document IDs make added, removed and changed hits visible in a branch diff.
 
-## Один запуск
+## One command
 
-Нужны собранный BloodLog и исполняемый файл BloodDB. Проверено с `blooddb 0.4.1-experimental`, формат базы 2. По умолчанию [скрипт](../scripts/diff-rules) ищет `../blooddb/build/blooddb`. Чтобы использовать другую сборку, задайте `BLOODDB_BIN`. Запускайте команды из корня BloodLog.
+Build BloodLog and [BloodDB](https://github.com/0xkernveil/BloodDB). The helper looks for `../blooddb/build/blooddb` or `BLOODDB_BIN`. The original measurements used blooddb 0.4.1-experimental.
 
 ```sh
 scripts/diff-rules sigma examples/correlation/auth.yml examples/blooddb/revised.yml \
   --strict-source -- examples/auth.ndjson
 ```
 
-В [исходном](../examples/correlation/auth.yml) и [изменённом](../examples/blooddb/revised.yml) наборах по шесть срабатываний. Итоговый `count` равен 5. На третьей записи исчезает один детект и появляется другой. У трёх отказов на позициях 1, 2 и 4 меняется уровень. Две записи не изменились. Пути к событиям доступны в `changes[].before.doc.source` и `changes[].after.doc.source`. Для добавления или удаления одна сторона равна `null`.
+The [original](../examples/correlation/auth.yml) and [revised](../examples/blooddb/revised.yml) packs each produce six hits. Five differences include a removal and an addition at record 3 and severity changes at records 1, 2 and 4. Two hits stay unchanged. Compare `changes[].before.doc.source` and `changes[].after.doc.source`. One side is null for additions and removals.
 
 ```sh
 make vrl
@@ -19,11 +19,11 @@ scripts/diff-rules vrl examples/vrl/rules examples/vrl/rules \
   -i raw --vrl examples/vrl/auth.vrl -- examples/vrl/auth.log
 ```
 
-При сравнении набора с самим собой `count` равен нулю. Скрипт принимает файлы или каталоги правил, общие параметры движка, разделитель `--` и один или несколько обычных файлов журналов. Он создаёт временную базу и две ветки **до первой загрузки**, загружает оба результата, проверяет базу и выводит JSON команды `diff --values`. При выходе временный каталог удаляется. JSON может содержать исходные данные. Задайте `--select`, если достаточно отдельных полей события.
+Identical packs yield `count=0`. The helper creates disposable branches before loading either side, verifies the database and runs `diff --values`. Project only the fields needed with `--select`.
 
-Оба прохода должны читать неизменные журналы. Скрипт отказывается от stdin. В начале и после каждого прохода он проверяет устройство, inode, размер, mtime и ctime журналов после `--`. При изменении сравнение останавливается без вывода diff. Такая проверка помогает заметить дозапись и ротацию. Она не создаёт снимок файла, не блокирует запись и не сверяет контрольные суммы содержимого. Для активно пополняемых журналов передавайте уже закрытые части или снимок.
+Supply replayable files after `--`. The script checks metadata for common rotations or writes. Use immutable snapshots because metadata checks cannot guarantee identical content.
 
-## Сохранить результат самостоятельно
+## Retain the database
 
 ```sh
 set -eu
@@ -46,29 +46,29 @@ db=$store/detections.bdb
 printf '%s\n' "$store"
 ```
 
-Эти команды оставляют базу и оба файла в выведенном каталоге. Ветка от уже заполненного состояния унаследует старые детекты при отсутствии нового совпадения. Поэтому оба входа сравнения начинаются с одной пустой версии. Для новых прогонов создавайте независимые ветки от пустой версии или новую базу.
+These commands retain the database and both exports in the printed directory.
 
-- `-f blooddb` пишет по документу в строке. `import` коммитит группами. При ошибке может сохраниться корректный префикс.
-- `-f blooddb-batch` пишет `{"op":"put","id":"bl1_…","doc":{…}}`. В BloodDB 0.4.1 режим `batch --atomic` ограничивает группу 65 536 операциями и 32 МиБ кодированных данных. У каждой операции есть ответ. В обычном режиме `batch` проверяйте ошибки в каждом ответе.
-- `-o` создаёт файл только при успехе и отказывается перезаписывать его. При передаче stdout напрямую через pipe код возврата BloodLog может стать известен уже после записи части результатов в БД. Для больших пакетов с контролем полноты используйте отдельный файл и `import` в новую ветку.
-- BloodLog проверяет документ на повторяющиеся ключи, глубину контейнеров до 64, размер до 16 МиБ, область `i64` для целых и конечные `f64` для дробных чисел. Слишком большие значения требуют явной проекции или преобразования. Входные ограничения самого BloodDB по-прежнему действуют.
+- `-f blooddb` emits one document per line. Import with `--id-field id` into a fresh branch.
+- `-f blooddb-batch` emits `{"op":"put","id":"bl1_…","doc":{…}}`. BloodDB 0.4.1 caps atomic groups at 65,536 operations and 32 MiB encoded. Check every batch response.
+- `-o` publishes only on success and refuses replacement. A pipe may deliver partial results before a late error. Use a completed export and a fresh branch for large imports.
+- BloodLog checks duplicate keys, depth up to 64, document size up to 16 MiB, signed 64-bit integers and finite floating-point values. Project or convert outliers. BloodDB also applies its own limits.
 
-## Контракт v1
+## Version 1 contract
 
-| Поле | Смысл |
+| Field | Meaning |
 |---|---|
-| `schema` | `bloodlog.detection.v1` для отдельного совпадения, `bloodlog.correlation.v1` для окна |
-| `type` | `sigma`, `vrl`, `sequence`, `event_count`, `value_count` или `temporal_ordered` |
-| `rule_id` | Для Sigma берётся `id`, затем `name` либо `title`. Для окна Sigma при отсутствии `id` берётся `title`. Для VRL берётся путь от корня переданного каталога либо имя явно переданного файла |
-| `source` | `path` в точности как в аргументах, локальный `record` и глобальный `row`. Для корреляции это завершающая запись. Нумерация с единицы |
-| `event` | Исходное или преобразованное событие после проекции для отдельного совпадения |
-| `first_source` | Начальная запись корреляции. Для последовательностей от трёх шагов `sources` содержит все шаги |
-| `id` | `bl1_` и 64 строчных шестнадцатеричных цифры BLAKE3 |
+| `schema` | `bloodlog.detection.v1` for single hits and `bloodlog.correlation.v1` for windows |
+| `type` | `sigma`, `vrl`, `sequence`, `event_count`, `value_count` or `temporal_ordered` |
+| `rule_id` | Sigma uses ID, name or title. Give rules an explicit stable ID |
+| `source` | Exact operand path, local record and global row |
+| `event` | Original or transformed event after projection for individual hits |
+| `first_source` | Opening record of a correlation. Longer ordered sequences include `sources` |
+| `id` | `bl1_` followed by 64 lowercase BLAKE3 hex digits |
 
-Для вычисления `id` в буфер записываются байты UTF-8 `bloodlog/v1`, затем три строки с префиксом длины каждой строки в байтах (`u64` little-endian), затем `record` как `u64` little-endian. Строки идут в порядке `kind`, `rule_id`, `source.path`. Варианты `kind` — `sigma`, `vrl`, `correlate` и `sigma-correlation`. Реализация в [src/blooddb.blood](../src/blooddb.blood).
+[ID construction](../src/blooddb.blood) hashes UTF-8 `bloodlog/v1` followed by length-prefixed `kind`, `rule_id` and `source.path`, then `record`. Byte lengths and record are little-endian u64. Kinds include `sigma`, `vrl`, `correlate` and `sigma-correlation`.
 
-Для отдельного запроса `correlate` задайте `--rule-id demo.login.threshold`, чтобы сохранить один идентификатор при редактировании порога. По умолчанию он получается из выражений, параметров окна и полей запроса. Для сравнения версий VRL сохраняйте относительные имена файлов внутри каталогов. Совпадающие идентификаторы правил и повтор одного и того же пути журнала отклоняются.
+Use `--rule-id demo.login` for a stable ad hoc correlation identity across revisions. Otherwise the query determines its identity.
 
-Идентичность опирается на неизменные файлы и одинаковый способ выделения событий. Перемещение файла журнала, добавление строк в начало, ротация и смена режима сборки auditd могут изменить ключи. Ключ не включает `source.row`, состав проекции, уровень правила или число рабочих частей. Изменение этих полей в самом документе может дать `modified`. Для stdin с путём `-` используйте отдельные базы для независимых источников. Предпочтительнее сохранять журналы под стабильными именами.
+Preserve filenames, order and framing. A changed global row can produce a modified document. Stdin always has the path `-`, so different streams can collide.
 
-[Интеграционный тест](../bench/blooddb_diff.py) запускает настоящий CLI BloodDB. `make verify-blooddb` проверяет ветки, оба способа загрузки, повтор, сравнение Sigma и VRL и удаление временных файлов. Полный прогон с EVTX описан в [измерениях](../bench/README.md).
+Run `make verify-blooddb` for the [real integration test](../bench/blooddb_diff.py).

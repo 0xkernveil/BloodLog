@@ -3,7 +3,7 @@ namespace bloodlog
 @derive(Copy, Eq)
 priv enum ParquetMode { Auto, Rows, Native }
 
-// Native filtering is explicit. Blood 0.0.19 does not expose every Parquet
+// Native filtering is explicit. Blood 0.0.22 does not expose every Parquet
 // logical annotation, so an INT64 may otherwise be a timestamp. General
 // queries retain the logical types from the Arrow adapter.
 priv fn bind_column(meta: parquet.FileMetaData, pred: Predicate) -> parquet.Predicate fails { Problem } {
@@ -38,7 +38,7 @@ priv fn bind_column(meta: parquet.FileMetaData, pred: Predicate) -> parquet.Pred
 priv fn count_parquet(mut state: Reducer, p: Plan, name: str) -> bool needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
     if name == "-" { fail Problem { message: "Parquet requires a seekable file" } }
     if p.parquet_mode == .Rows || has_vrl(p.remap) { return false }
-    if p.action != .Count || p.since.is_some() || p.until.is_some() {
+    if p.action != .Count || p.sql_distinct.is_some() || p.since.is_some() || p.until.is_some() {
         if p.parquet_mode == .Native { fail Problem { message: "native Parquet mode requires count without a time range" } }
         return false
     }

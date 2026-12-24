@@ -38,7 +38,7 @@ test "base64offset matches all three alignments" {
     }
     assert !sigma_hit("    data|base64offset|contains: reports", r#"{"data":"invalid"}"#)?
     assert sigma_hit("    data|base64|contains: reports", r#"{"data":"xcmVwb3J0cw=="}"#)?
-    assert sigma_hit("    data|wide|base64offset|contains: 'Демо 📝'", r#"{"data":"FAQ1BDwEPgQgAD3Y3dw="}"#)?
+    assert sigma_hit("    data|wide|base64offset|contains: 'Demo 📝'", r#"{"data":"RABlAG0AbwAgAD3Y3dw="}"#)?
     assert !sigma_hit("    data|wide|base64offset|contains: narrow", r#"{"data":"bmFycm93"}"#)?
     assert sigma_hit("    data|wide|base64|contains: narrow", r#"{"data":"bgBhAHIAcgBvAHcA"}"#)?
 }

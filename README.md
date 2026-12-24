@@ -8,8 +8,8 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-dc1d34?style=flat-square" alt="MIT License" /></a>
-  <img src="https://img.shields.io/badge/version-v0.2.0%20experimental-18181b?style=flat-square" alt="v0.2.0 experimental" />
-  <img src="https://img.shields.io/badge/written%20in-Blood%200.0.19-dc1d34?style=flat-square" alt="Written in Blood 0.0.19" />
+  <img src="https://img.shields.io/badge/version-v0.3.0%20experimental-18181b?style=flat-square" alt="v0.3.0 experimental" />
+  <img src="https://img.shields.io/badge/written%20in-Blood%200.0.22-dc1d34?style=flat-square" alt="Written in Blood 0.0.22" />
   <img src="https://img.shields.io/badge/formats-NDJSON%20%7C%20EVTX%20%7C%20auditd%20%7C%20VRL%20%7C%20Sigma-18181b?style=flat-square" alt="NDJSON EVTX auditd VRL Sigma" />
 </p>
 
@@ -20,9 +20,23 @@
 It reads **NDJSON, JSON, CSV, raw text, Syslog, Linux auditd, Parquet, and Windows EVTX** directly from files or stdin — remaps events in-process with [**VRL**](docs/vrl.md), executes **3,163+ SigmaHQ rules** with multi-stage indexing, correlates time windows with watermarks and cooldowns, reconstructs Windows & Linux process trees, and [**diffs before/after rule runs via BloodDB**](docs/blooddb.md) — all with zero servers, zero prior database import, and constant streaming memory on files larger than RAM.
 
 > [!NOTE]
-> **Independent project:** BloodLog is an independent open-source project built in Blood (`0.0.19`, pre-alpha) and is not officially affiliated with Anomaly, SigmaHQ, or Datadog/Vector. Tested on Apple Silicon (macOS arm64), Ubuntu 24.04 arm64, and Ubuntu 24.04 x86_64 (WSL2).
+> **Independent project:** BloodLog is an independent open-source project built in Blood (`0.0.22`, pre-alpha) and is not officially affiliated with Anomaly, SigmaHQ, or Datadog/Vector. CI targets Apple Silicon and Ubuntu 24.04 on arm64 and x86_64.
 
 ---
+
+## Timeline and exact distinct counts
+
+```sh
+./bloodlog timeline --bucket 5m --where 'event=failure' --group-by host examples/auth.ndjson
+./bloodlog timeline --bucket 1m --format json examples/auth.ndjson
+./bloodlog query 'SELECT host, count(*), count(DISTINCT user) FROM logs GROUP BY host ORDER BY count DESC' examples/auth.ndjson
+```
+
+Timeline orders occupied UTC buckets even for out-of-order inputs. Choose `1m`, `5m`, `15m`, `1h` or `1d`. Text bars scale to the busiest interval. JSON and NDJSON include `bucket_start`, `count` and optional per-group counts. A missing time fails after filtering unless you request `--skip-invalid`.
+
+`count_distinct` excludes missing and null values. Repeated values in different files count once per group. The defaults allow 100,000 group keys and 100,000 distinct group/value pairs with a combined 64 MiB encoded key budget per reducer or worker. Set `--max-keys` and `--max-distinct` to lower these limits. Overflow fails explicitly.
+
+The [read-only MCP server](mcp/README.md) exposes seven local tools with Python's standard library. The [offline suite example](examples/blood-suite/README.md) checks two [BloodTriage](https://github.com/0xkernveil/BloodTriage) model signals and compares rule revisions with [BloodDB](https://github.com/0xkernveil/BloodDB).
 
 ## Why BloodLog?
 
@@ -43,9 +57,9 @@ Detection engineering and incident triage usually mean stitching together five s
 
 ---
 
-## Verified Performance (Apple M4 & Linux x86_64)
+## Historical performance (Apple M4 & Linux x86_64)
 
-Every number below is reproduced with SHA-256 output parity checks against independent baselines. Raw JSON measurements, seeds, command lines, host specs, and unfavorable comparisons are published openly in [`bench/README.md`](bench/README.md) and [`bench/results/`](bench/results/).
+The benchmark data predates v0.3.0. Every number below is reproduced with SHA-256 output parity checks against independent baselines. Raw JSON measurements, seeds, command lines, host specs, and unfavorable comparisons are published openly in [`bench/README.md`](bench/README.md) and [`bench/results/`](bench/results/).
 
 <p align="center">
   <img src="docs/assets/bloodlog-benchmarks.jpg" alt="BloodLog v0.2.0 verified benchmark highlights on Apple M4 and Linux x86_64" width="100%" />
@@ -102,7 +116,7 @@ Requires Make, Clang 16+, Git, `curl`, and `tar` on macOS 15+ (Apple Silicon), L
 git clone https://github.com/0xkernveil/BloodLog.git
 cd BloodLog
 
-make bootstrap    # downloads pinned Blood 0.0.19 compiler into .local/toolchain (SHA-256 verified)
+make bootstrap    # downloads pinned Blood 0.0.22 compiler into .local/toolchain (SHA-256 verified)
 make              # builds native ./build/bloodlog
 ./bloodlog --version
 ./bloodlog count -w 'event=failure' examples/auth.ndjson   # {"count":3}
@@ -193,13 +207,13 @@ Both rule versions produce **6 hits** — a naive count comparison sees zero dif
 
 ---
 
-## Honest Limitations (Experimental `v0.2.0`)
+## Honest Limitations (Experimental `v0.3.0`)
 
 We publish constraints upfront so you never hit surprises:
 
-- **Pre-alpha compiler:** Built on Blood `0.0.19`. Tested on macOS arm64, Ubuntu 24.04 arm64, and Ubuntu 24.04 x86_64 (WSL2). Native Windows CLI builds are not supported yet.
+- **Pre-alpha compiler:** Built on Blood `0.0.22`. CI targets macOS arm64 and Ubuntu 24.04 on arm64 and x86_64. Native Windows CLI builds are not supported yet.
 - **No disk spill or persistent log store:** Single records are capped at `8 MiB`; groups, correlation windows, reorder buffers, and text trees enforce explicit memory caps (e.g., `64 MiB` per state budget) and fail cleanly on overflow.
-- **SQL subset:** Built-in `SELECT` covers filtering, projection, `GROUP BY`, `count(*)`, `ORDER BY count`, and `LIMIT` on a single virtual `logs` stream — no joins or arbitrary expressions.
+- **SQL subset:** Built-in `SELECT` covers filtering, projection, `GROUP BY`, `count(*)`, `count(DISTINCT field)`, `ORDER BY count`, and `LIMIT` on a single virtual `logs` stream — no joins or arbitrary expressions.
 - **Incomplete telemetry & negated Sigma rules:** `--strict-source` checks `logsource` labels, not field presence. In our synthetic negative controls, removing `ParentUser` from Sysmon 1 / Security 4688 caused a negated `fieldref` rule to emit 20,000 false positives — always verify schema completeness on partial telemetry.
 - **Linux LeakSanitizer note:** Under strict ASan/LSan on Linux with `-j > 1`, LeakSanitizer reports fixed scheduler/telemetry allocations (`249 KiB` arm64 / `323 KiB` x86_64) reproduced independently in Blood `0.0.19`'s `std.tasks.par_map` without BloodLog; size stays constant across 1–128 MiB inputs, and `-j 1` reports zero leaks. See [bench/README.md](bench/README.md).
 - **VRL is not an untrusted-code sandbox:** Run only trusted VRL programs and Sigma rules.
@@ -209,7 +223,7 @@ We publish constraints upfront so you never hit surprises:
 ## Verify Everything Yourself
 
 ```sh
-make verify            # 59 native Blood tests + blood check/lint + 39 CLI integration tests
+make verify            # 64 native tests, check, lint, 43 CLI tests and 8 MCP tests
 make verify-vrl        # Rust VRL crate tests + 26 black-box VRL integration tests
 make verify-evtx       # Rust EVTX crate tests + EVTX CLI tests
 make verify-embed      # standalone Blood package consumer + in-process VRL client

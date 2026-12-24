@@ -1,0 +1,333 @@
+#!/usr/bin/env python3
+"""Read-only local BloodLog MCP server. Only newline-delimited JSON-RPC goes to stdout."""
+# Transport adapted from BloodTriage (MIT, copyright 2026 0xkernveil).
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+import json
+import os
+from pathlib import Path
+import selectors
+import signal
+import stat
+import subprocess
+import sys
+import threading
+import time
+
+HERE = Path(__file__).resolve().parent
+SERVER = {"name": "bloodlog", "version": "0.3.0"}
+MODERN = "2026-07-28"
+LEGACY = ("2025-11-25", "2025-06-18", "2024-11-05")
+META = "io.modelcontextprotocol/"
+MAX_LINE = 65536
+MAX_OUTPUT = 2 * 1024 * 1024
+MAX_PENDING = 8
+CAPABILITIES = {"tools": {"listChanged": False}}
+TEXT = {"type": "string", "minLength": 1, "maxLength": 4096}
+PATHS = {"type": "array", "items": TEXT, "minItems": 1, "maxItems": 32,
+         "description": "Relative paths to regular files beneath the configured root"}
+FORMATS = ["ndjson", "json", "csv", "raw", "syslog", "auditd"]
+INPUT = {"files": PATHS, "input": {"type": "string", "enum": FORMATS}}
+FILTER = {**INPUT, "where": TEXT}
+BUCKETS = ["1m", "5m", "15m", "1h", "1d"]
+
+
+def tool(name, description, props, *required):
+    return {"name": "bloodlog_" + name, "description": description,
+            "inputSchema": {"type": "object", "required": list(required), "properties": props,
+                            "additionalProperties": False},
+            "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False}}
+
+
+TOOLS = [
+    tool("scan", "Read matching events, optionally projecting comma-separated fields.",
+         {**FILTER, "select": TEXT}, "files"),
+    tool("count", "Count matching events, optionally by key.", {**FILTER, "group_by": TEXT}, "files"),
+    tool("query", "Run one SELECT over logs. Use LIMIT for large results.", {**INPUT, "sql": TEXT}, "files", "sql"),
+    tool("timeline", "Count events in UTC time buckets.",
+         {**FILTER, "bucket": {"type": "string", "enum": BUCKETS}, "group_by": TEXT, "time": TEXT},
+         "files", "bucket"),
+    tool("sigma_check", "Compile Sigma YAML files and report diagnostics.", {"rules": PATHS}, "rules"),
+    tool("sigma_run", "Match Sigma YAML rules against local events.", {**FILTER, "rules": PATHS}, "files", "rules"),
+    tool("tree", "Reconstruct process lineage in input order.", FILTER, "files"),
+]
+
+
+class ToolError(Exception):
+    pass
+
+
+def pinned_file(root, name, stack):
+    # Walk from an already-open directory. Never reopen the original path after validation.
+    if not name.isprintable() or "\\" in name or any(
+            part in ("", ".", "..") or part.startswith("-") for part in name.split("/")):
+        raise ToolError("Expected a relative file path beneath --root")
+    parent = root
+    parts = name.split("/")
+    flags = os.O_RDONLY | os.O_NOFOLLOW
+    with ExitStack() as dirs:
+        for folder in parts[:-1]:
+            parent = os.open(folder, flags | os.O_DIRECTORY, dir_fd=parent)
+            dirs.callback(os.close, parent)
+        fd = os.open(parts[-1], flags | os.O_NONBLOCK, dir_fd=parent)
+        stack.callback(os.close, fd)
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ToolError("Only regular files without links are allowed")
+        return fd
+
+
+def command(config, name, args, stack):
+    schema = next(t["inputSchema"] for t in TOOLS if t["name"] == name)
+    props = schema["properties"]
+    if (not isinstance(args, dict) or set(args) - props.keys()
+            or not set(schema["required"]).issubset(args)):
+        raise ToolError("Missing or unexpected argument")
+    for key, value in args.items():
+        many = props[key] == PATHS
+        if many and (not isinstance(value, list) or not 1 <= len(value) <= 32):
+            raise ToolError("Expected 1 to 32 paths")
+        for item in value if many else [value]:
+            if not isinstance(item, str) or not 1 <= len(item) <= 4096 or "\x00" in item:
+                raise ToolError("Expected a nonempty string up to 4096 characters")
+            if "enum" in props[key] and item not in props[key]["enum"]:
+                raise ToolError("Invalid " + key)
+    op = name.removeprefix("bloodlog_")
+    cmd = [config.binary, {"sigma_run": "sigma", "sigma_check": "sigma-check"}.get(op, op)]
+    fds = []
+
+    def operand(path):
+        fd = pinned_file(config.root_fd, path, stack)
+        fds.append(fd)
+        return f"/dev/fd/{fd}"
+
+    for path in args.get("rules", []):
+        if op == "sigma_run":
+            cmd.append("--rule")
+        cmd.append(operand(path))
+    if op != "sigma_check":
+        if op == "query":
+            cmd.append(args["sql"])
+        # Descriptor paths have no suffix. Infer only native text formats.
+        kind = args.get("input")
+        if not kind:
+            kinds = {{"json": "json", "csv": "csv", "syslog": "syslog", "audit": "auditd",
+                      "auditd": "auditd"}.get(Path(path).suffix.lower()[1:], "ndjson")
+                     for path in args["files"]}
+            if len(kinds) != 1:
+                raise ToolError("Supply one input format per call")
+            kind = kinds.pop()
+        cmd.extend(["--format", "json", "--input", kind])
+        for option in ("where", "select", "group_by", "bucket", "time"):
+            if option in args:
+                cmd.extend(["--" + option.replace("_", "-"), args[option]])
+        cmd.append("--")
+        cmd.extend(operand(path) for path in args["files"])
+    return cmd, fds
+
+
+def terminate(proc):
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    proc.wait()
+
+
+def run_cli(cmd, fds, timeout, cancelled):
+    if cancelled.is_set():
+        raise ToolError("Cancelled")
+    deadline = time.monotonic() + timeout
+    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, pass_fds=fds, env={"LC_ALL": "C"},
+                            start_new_session=True)
+    data = bytearray()
+    try:
+        with proc.stdout, selectors.DefaultSelector() as selector:
+            selector.register(proc.stdout, selectors.EVENT_READ)
+            while True:
+                if cancelled.is_set():
+                    raise ToolError("Cancelled")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise ToolError("Scan timed out. Narrow the selection or increase --timeout.")
+                if not selector.select(min(0.1, remaining)):
+                    continue
+                chunk = os.read(proc.stdout.fileno(), 65536)
+                if not chunk:
+                    break
+                data.extend(chunk)
+                if len(data) > MAX_OUTPUT:
+                    raise ToolError("Report exceeds 2 MiB. Narrow the selection.")
+        status = proc.wait(timeout=max(0.01, deadline - time.monotonic()))
+    finally:
+        if proc.poll() is None:
+            terminate(proc)
+    return status, data.decode("utf-8", errors="replace").strip()
+
+
+def encode(obj):
+    return json.dumps(obj, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
+
+
+def reject_duplicates(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate key")
+        result[key] = value
+    return result
+
+
+def reject_constant(_):
+    raise ValueError("Non-JSON numeric constant")
+
+
+class Server:
+    def __init__(self, config, pool):
+        self.config = config
+        self.pool = pool
+        self.legacy = None
+        self.pending = {}
+        self.idle = threading.Event()
+        self.idle.set()
+        self.lock = threading.RLock()
+
+    def send(self, ident, **payload):
+        with self.lock:
+            sys.stdout.write(encode({"jsonrpc": "2.0", "id": ident, **payload}) + "\n")
+            sys.stdout.flush()
+
+    def error(self, ident, code, message, **extra):
+        self.send(ident, error={"code": code, "message": message, **extra})
+
+    def result(self, ident, version, result):
+        if version == MODERN:
+            result = {**result, "resultType": "complete", "_meta": {META + "serverInfo": SERVER}}
+        self.send(ident, result=result)
+
+    def call(self, ident, version, name, args, cancelled):
+        try:
+            with ExitStack() as stack:
+                cmd, fds = command(self.config, name, args, stack)
+                status, text = run_cli(cmd, fds, self.config.timeout, cancelled)
+            response = {"isError": status != 0, "content": [{"type": "text", "text": text or "No output"}]}
+        except (ToolError, ValueError, OSError, subprocess.SubprocessError, RecursionError) as exc:
+            text = str(exc) if isinstance(exc, ToolError) else "Cannot open a regular file beneath --root or run BloodLog"
+            response = {"isError": True, "content": [{"type": "text", "text": text}]}
+        with self.lock:
+            self.pending.pop(ident, None)
+            if not self.pending:
+                self.idle.set()
+            if not cancelled.is_set():
+                self.result(ident, version, response)
+
+    def handle(self, request):
+        if (not isinstance(request, dict) or request.get("jsonrpc") != "2.0" or
+                not isinstance(request.get("method"), str)):
+            return self.error(None, -32600, "Invalid Request")
+        ident = request.get("id")
+        method = request["method"]
+        params = request.get("params", {})
+        if "id" not in request:
+            if method == "notifications/cancelled" and isinstance(params, dict):
+                key = params.get("requestId")
+                with self.lock:
+                    if type(key) in (str, int) and key in self.pending:
+                        self.pending[key].set()
+            return
+        if type(ident) not in (int, str):
+            return self.error(None, -32600, "Invalid request ID")
+        with self.lock:
+            if ident in self.pending:
+                return self.error(ident, -32600, "Duplicate active request ID")
+        if not isinstance(params, dict) or not isinstance(params.get("_meta", {}), dict):
+            return self.error(ident, -32602, "Invalid params")
+        if method == "initialize":
+            version = params.get("protocolVersion")
+            self.legacy = version if version in LEGACY else LEGACY[0]
+            return self.result(ident, self.legacy, {"protocolVersion": self.legacy, "serverInfo": SERVER,
+                                                   "capabilities": CAPABILITIES})
+        meta = params.get("_meta", {})
+        if META + "protocolVersion" in meta or method == "server/discover" or not self.legacy:
+            version = meta.get(META + "protocolVersion")
+            if not isinstance(version, str) or not isinstance(meta.get(META + "clientCapabilities"), dict):
+                return self.error(ident, -32602, "Supply MCP request metadata or initialize a legacy session")
+            if version != MODERN:
+                return self.error(ident, -32022, "Unsupported protocol version",
+                                  data={"supported": [MODERN, *LEGACY], "requested": version})
+        else:
+            version = self.legacy
+        if method == "server/discover":
+            return self.result(ident, version, {"supportedVersions": [MODERN, *LEGACY], "capabilities": CAPABILITIES})
+        if method == "ping":
+            return self.result(ident, version, {})
+        if method == "tools/list":
+            return self.result(ident, version, {"tools": TOOLS})
+        if method != "tools/call":
+            return self.error(ident, -32601, "Method not found")
+        name = params.get("name")
+        if name not in [tool["name"] for tool in TOOLS]:
+            return self.error(ident, -32602, "Unknown tool")
+        with self.lock:
+            if len(self.pending) >= MAX_PENDING:
+                return self.result(ident, version, {"isError": True, "content": [
+                    {"type": "text", "text": "Queue full. Try again after a scan finishes."}]})
+            cancelled = threading.Event()
+            self.idle.clear()
+            self.pending[ident] = cancelled
+            self.pool.submit(self.call, ident, version, name, params.get("arguments", {}), cancelled)
+
+    def serve(self, source):
+        while line := source.readline(MAX_LINE + 1):
+            if len(line) > MAX_LINE:
+                while line and not line.endswith(b"\n"):
+                    line = source.readline(MAX_LINE + 1)
+                self.error(None, -32600, "Request exceeds 64 KiB")
+                continue
+            try:
+                request = json.loads(line.decode("utf-8"), object_pairs_hook=reject_duplicates,
+                                     parse_constant=reject_constant)
+            except (ValueError, RecursionError):
+                self.error(None, -32700, "Parse error")
+                continue
+            self.handle(request)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, default=HERE.parent / "build" / "bloodlog")
+    parser.add_argument("--root", type=Path, required=True, help="Trusted log and rule directory")
+    parser.add_argument("--timeout", type=int, default=120, help="Scanner time limit in seconds (1–600)")
+    args = parser.parse_args()
+    args.binary = args.binary.resolve()
+    args.root = args.root.resolve()
+    if not args.root.is_dir() or args.root == args.root.parent:
+        parser.error("--root must be an existing directory other than the filesystem root")
+    if not 1 <= args.timeout <= 600:
+        parser.error("--timeout must be between 1 and 600 seconds")
+    def interrupt(_signum, _frame):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, interrupt)
+    with ExitStack() as stack:
+        args.root_fd = os.open(args.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        stack.callback(os.close, args.root_fd)
+        pool = stack.enter_context(ThreadPoolExecutor(max_workers=1))
+        server = Server(args, pool)
+        try:
+            server.serve(sys.stdin.buffer)
+            # Finish a bounded, already buffered response on EOF. A client
+            # disconnect must not leave queries running indefinitely.
+            server.idle.wait(timeout=1.5)
+        except (KeyboardInterrupt, BrokenPipeError):
+            pass
+        finally:
+            with server.lock:
+                for cancelled in server.pending.values():
+                    cancelled.set()
+
+
+if __name__ == "__main__":
+    main()
