@@ -776,6 +776,10 @@ sys.exit(p.returncode)
         valid = run_cli("sigma-check", rules)
         self.assertEqual(json.loads(valid.stderr)["compiled_rules"], 2)
         self.assertEqual(valid.stdout, b"")
+        # Explicit symlinks (and Linux /dev/fd/<n> procfs links) are accepted as rule operands.
+        linked = self.root / "linked-rule.yml"
+        linked.symlink_to(sub / "one.yml")
+        self.assertEqual(json.loads(run_cli("sigma-check", linked).stderr)["compiled_rules"], 1)
         found = events("sigma", "-r", rules, ROOT / "examples/processes.ndjson")
         self.assertEqual([x["title"] for x in found], ["Lab report export", "Also"])
         (rules / "bad.yml").write_text(rule.replace("|endswith", "|not-a-modifier"))
