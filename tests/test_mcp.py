@@ -72,7 +72,8 @@ class MCP(unittest.TestCase):
         self.assertEqual(self.init["result"]["protocolVersion"], "2025-11-25")
         tools = self.request("tools/list", {})["result"]["tools"]
         self.assertEqual({t["name"] for t in tools}, {"bloodlog_" + s for s in
-                         ("scan", "count", "query", "timeline", "sigma_check", "sigma_run", "tree")})
+                         ("scan", "count", "query", "timeline", "profile", "sigma_check", "sigma_run", "tree")})
+        self.assertEqual(len(tools), 8)
         self.assertTrue(all(t["annotations"]["readOnlyHint"] for t in tools))
 
     def test_version_fallback_and_no_discovery(self):
@@ -107,6 +108,41 @@ class MCP(unittest.TestCase):
         self.assertEqual(self.call("count", files=["events", "events"]), [{"count": 8}])
         self.call("query", error=True, files=files, sql="DROP TABLE logs")
 
+    def test_profile_bounds_and_filters(self):
+        events = [{"service": "auth", "at": i, "http": {"status": status}, "host": host}
+                  for i, (status, host) in enumerate([(200, "x"), (401, "b"), (403, "a"), (401, "long"), (500, "z")])]
+        events.append({"at": 1, "service": "web", "extra": True})
+        (self.root / "service.json").write_text(json.dumps(events))
+        report = self.call("profile", files=["service.json"], where="service=auth", time="at", since="1", until="4",
+                           max_depth=2, max_fields=5, top_values=1, max_value_bytes=3, max_distinct=2)
+        self.assertEqual((report["events"], report["field_count"], report["fields_truncated"]), (3, 5, False))
+        fields = {f["field"]: f for f in report["fields"]}
+        self.assertEqual(fields["http.status"]["types"], {"int": 3})
+        self.assertEqual(fields["http.status"]["top_values"], [{"value": 401, "count": 2}])
+        self.assertEqual(fields["host"]["top_values"], [{"value": "a", "count": 1}])
+        self.assertTrue(fields["host"]["distinct_truncated"])
+        self.assertEqual(fields["host"]["oversized_values"], 1)
+        self.assertIn("--max-fields", self.call("profile", error=True, files=["service.json"], max_fields=1))
+        self.assertEqual(self.call("profile", files=["service.json"], where="host=missing")["fields"], [])
+
+    def test_profile_rejects_invalid_limits_and_unsafe_options(self):
+        for key, maximum in {"max_fields": 16384, "max_depth": 16, "max_distinct": 100000,
+                             "max_value_bytes": 65536, "top_values": 100}.items():
+            for bad in (True, "1", 1.0, None, 0, maximum + 1):
+                with self.subTest(key=key, bad=bad):
+                    self.call("profile", error=True, files=["events"], **{key: bad})
+        for extra in ({"output": "created"}, {"vrl": "events"}, {"args": ["-o", "created"]},
+                      {"format": "html"}, {"input": "parquet"}, {"max_buffer_bytes": 99999999}):
+            self.call("profile", error=True, files=["events"], **extra)
+        self.call("profile", error=True, files=["events"], where="--output")
+        self.call("count", error=True, files=["events"], max_depth=2)
+        self.assertFalse((self.root.parent / "created").exists())
+
+    def test_profile_rejects_oversized_state_and_recovers(self):
+        (self.root / "wide").write_text(json.dumps({"host" * 4096: {str(i): i for i in range(140)}}))
+        self.assertIn("2 MiB", self.call("profile", error=True, files=["wide"]))
+        self.assertEqual(self.call("profile", files=["wide"], max_depth=1)["field_count"], 1)
+
     def test_sigma(self):
         rules = ["rules/test.yml"]
         self.assertEqual(self.call("sigma_check", rules=rules)["compiled_rules"], 1)
@@ -123,6 +159,7 @@ class MCP(unittest.TestCase):
                      "rules", "-", "--output", "events\x00secret"):
             with self.subTest(path=path):
                 self.call("scan", error=True, files=[path])
+                self.call("profile", error=True, files=[path])
                 self.call("sigma_check", error=True, rules=[path])
 
     def test_argument_validation(self):

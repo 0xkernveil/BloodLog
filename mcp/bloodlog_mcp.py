@@ -29,6 +29,10 @@ FORMATS = ["ndjson", "json", "csv", "raw", "syslog", "auditd"]
 INPUT = {"files": PATHS, "input": {"type": "string", "enum": FORMATS}}
 FILTER = {**INPUT, "where": TEXT}
 BUCKETS = ["1m", "5m", "15m", "1h", "1d"]
+PROFILE_LIMITS = {"max_depth": 16, "max_fields": 16384, "max_distinct": 100000,
+                  "max_value_bytes": 65536, "top_values": 100}
+PROFILE_OPTIONS = {name: {"type": "integer", "minimum": 1, "maximum": limit}
+                   for name, limit in PROFILE_LIMITS.items()}
 
 
 def tool(name, description, props, *required):
@@ -46,6 +50,8 @@ TOOLS = [
     tool("timeline", "Count events in UTC time buckets.",
          {**FILTER, "bucket": {"type": "string", "enum": BUCKETS}, "group_by": TEXT, "time": TEXT},
          "files", "bucket"),
+    tool("profile", "Summarize field presence, JSON types and frequent scalar values. Check distinct_truncated.",
+         {**FILTER, "time": TEXT, "since": TEXT, "until": TEXT, **PROFILE_OPTIONS}, "files"),
     tool("sigma_check", "Compile Sigma YAML files and report diagnostics.", {"rules": PATHS}, "rules"),
     tool("sigma_run", "Match Sigma YAML rules against local events.", {**FILTER, "rules": PATHS}, "files", "rules"),
     tool("tree", "Reconstruct process lineage in input order.", FILTER, "files"),
@@ -83,6 +89,10 @@ def command(config, name, args, stack):
             or not set(schema["required"]).issubset(args)):
         raise ToolError("Missing or unexpected argument")
     for key, value in args.items():
+        if props[key]["type"] == "integer":
+            if type(value) is not int or not props[key]["minimum"] <= value <= props[key]["maximum"]:
+                raise ToolError("Invalid " + key)
+            continue
         many = props[key] == PATHS
         if many and (not isinstance(value, list) or not 1 <= len(value) <= 32):
             raise ToolError("Expected 1 to 32 paths")
@@ -118,9 +128,9 @@ def command(config, name, args, stack):
             kind = kinds.pop()
         cmd.extend(["--format", "json", "--input", kind, "--threads", "1",
                     "--max-buffer-bytes", str(MAX_OUTPUT)])
-        for option in ("where", "select", "group_by", "bucket", "time"):
+        for option in ("where", "select", "group_by", "bucket", "time", "since", "until", *PROFILE_LIMITS):
             if option in args:
-                cmd.extend(["--" + option.replace("_", "-"), args[option]])
+                cmd.extend(["--" + option.replace("_", "-"), str(args[option])])
         cmd.append("--")
         cmd.extend(operand(path) for path in args["files"])
     return cmd, fds
@@ -175,6 +185,8 @@ def run_cli(cmd, fds, timeout, cancelled):
     if status and data.rstrip().endswith(b"--max-buffer-bytes)"):
         if b"event output exceeds" in data:
             raise ToolError("Report exceeds 2 MiB. Narrow the selection.")
+        if b"profile byte limit" in data:
+            raise ToolError("Profile exceeds the 2 MiB budget. Reduce depth, distinct values or value size.")
         raise ToolError("Group or DISTINCT limit exceeded. Reduce the key count or size (2 MiB budget).")
     return status, data.decode("utf-8", errors="replace").strip()
 
