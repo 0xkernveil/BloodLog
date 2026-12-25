@@ -45,6 +45,8 @@ The [reorder heap](../src/reorder.blood) breaks event-time ties by row. EOF drai
 
 The [package API](embedding.md) shares reduction and matching with the CLI. Timeline sorts only occupied bucket/group keys. SQL DISTINCT combines partition-local pairs with a global set before incrementing per-group totals. Duplicate pairs across files count once.
 
+The [field profiler](../src/profile.blood) visits matched objects on the existing JSON tape. It resolves duplicate keys before visiting children, counts arrays as leaves and preserves post-remap numeric tokens (a VRL remap reserializes events before profiling, while read-only predicates preserve input spellings). Each partition and the reducer keep the lexically smallest N eligible scalar tokens per path in an ordered map with a cached eviction cutoff. A globally retained token must be among the first N in every partition containing it. Merging their counts therefore preserves its complete frequency, including after eviction elsewhere. The [writer](../src/profile_output.blood) sorts field indices at EOF and ranks one field at a time with at most K extra values.
+
 ## Memory limits
 
 | Resource | Limit or behavior |
@@ -54,6 +56,8 @@ The [package API](embedding.md) shares reduction and matching with the CLI. Time
 | Groups, timeline keys, live processes and active window keys | `--max-keys` defaults to 100,000, maximum 10,000,000 |
 | Event output | 8 MiB per projected record. Projected data per partition is capped at 8 MiB plus one byte for a final newline. Unprojected event buffers allow 64 MiB per partition |
 | Group and DISTINCT keys | 8 MiB per key or group/value pair, 64 MiB combined encoded keys per partition and reducer. `--max-distinct` defaults to 100,000 pairs, maximum 10,000,000. Process and window state have separate budgets |
+| Profile fields | `--max-depth` defaults to 4, maximum 16. `--max-fields` defaults to 1,024, maximum 16,384. Each escaped path is capped at 8 MiB |
+| Profile values per field | `--max-distinct` defaults to 1,000, maximum 100,000. `--max-value-bytes` defaults to 256, maximum 65,536. `--top-values` defaults to 5, maximum 100 |
 | Reorder heap | `--max-reorder` defaults to 100,000, maximum 1,000,000 and 64 MiB |
 | Audit events | `--audit-max-pending` defaults to 4,096, maximum 100,000 and 64 MiB |
 | Window observations | `--max-pending` defaults to 1,000,000, maximum 10,000,000 |
@@ -65,7 +69,9 @@ The [package API](embedding.md) shares reduction and matching with the CLI. Time
 
 `--max-buffer-bytes N` (1 to 67,108,864) lowers the event buffer limit per partition and the combined key limit separately for each partition and the reducer. Encoding checks escaped strings, separators, numeric tokens and closing delimiters against the available space. The CLI can stream multiple partitions. MCP uses a single worker, sets both budgets to 2 MiB and separately caps the complete response from the scanner at 2 MiB.
 
-Limits fail the query explicitly. Key budgets measure encoded payloads. Allocator overhead, indexes, parallel copies, output buffers and sort space also contribute to RSS.
+Profile state has the same 64 MiB ceiling per partition and reducer, lowered by `--max-buffer-bytes`. It charges each escaped path and its field slot plus each encoded scalar and its key/count slot. On distinct overflow the field reserves its longest eligible encoded token length for every retained slot, including when that token was discarded. This conservative charge grows monotonically and gives the same budget decision across worker counts. Temporary duplicate-key indexes are bounded by the current record, depth and field cap.
+
+Field and byte budget overflow fail the query. A profile instead flags omitted distinct or oversized values with `distinct_truncated` and reports the retained count as a lower bound. Group and SQL DISTINCT budgets measure encoded payloads. Allocator overhead, indexes, parallel copies, output buffers and sort space also contribute to RSS.
 
 ## Export
 

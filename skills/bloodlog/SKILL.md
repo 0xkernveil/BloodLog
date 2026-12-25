@@ -1,6 +1,6 @@
 ---
 name: bloodlog
-description: Use BloodLog through its CLI for local streaming log analysis across NDJSON, JSON, CSV, raw text, Syslog, Linux auditd, Parquet and Windows EVTX — including UTC timeline histograms, exact distinct counts, read-only MCP, in-process VRL remapping/rules, indexed Sigma detection, temporal correlation windows, process trees, and versioned before/after rule diffing with BloodDB.
+description: Use BloodLog through its CLI for local streaming log analysis across NDJSON, JSON, CSV, raw text, Syslog, Linux auditd, Parquet and Windows EVTX — including typed field profiles, UTC timeline histograms, exact distinct counts, read-only MCP, in-process VRL remapping/rules, indexed Sigma detection, temporal correlation windows, process trees, and versioned before/after rule diffing with BloodDB.
 ---
 
 # BloodLog
@@ -8,6 +8,15 @@ description: Use BloodLog through its CLI for local streaming log analysis acros
 Stream, normalize, detect and correlate local event logs without a server or prior database import. Runs on files larger than RAM with bounded memory, deterministic ordering, and verifiable source row provenance.
 
 **v0.3.0 experimental** · CI targets macOS arm64 and Ubuntu 24.04 arm64 and x86_64 with pre-alpha Blood 0.0.22. In a checkout, run `make bootstrap && make` once (plus `make evtx` and `make vrl` if you need Windows EVTX or VRL), then `./bloodlog --help`. The [checked workflow](examples/agent_workflow.sh) uses only synthetic fixtures from the checkout.
+
+## Inspect fields before writing filters
+
+```sh
+./bloodlog profile --max-depth 2 examples/auth.ndjson
+./bloodlog profile -f json --where 'event=failure' --top-values 3 --stats examples/auth.ndjson
+```
+
+Use [`profile`](../../docs/cli.md#field-profiles) for presence, missing keys, explicit nulls, observed JSON types and frequent scalars after remapping and filtering. Text is the default. JSON returns a summary object and NDJSON emits one row per sorted path. Arrays are leaves. Check `distinct_truncated` on each field. When true, the distinct count is a lower bound and the ranking covers only retained values. Top values can contain sensitive data.
 
 ## Timeline and exact distinct counts
 
@@ -21,7 +30,7 @@ Timeline orders occupied UTC buckets even for out-of-order inputs. Choose `1m`, 
 
 `count_distinct` excludes missing and null values. Repeated values in different files count once per group. The defaults allow 100,000 group keys and 100,000 distinct group/value pairs with a combined 64 MiB encoded key budget per reducer or worker. Set `--max-keys` and `--max-distinct` to lower these limits. Overflow fails explicitly.
 
-The [read-only MCP server](../../mcp/README.md) exposes seven local tools with Python's standard library. The [offline suite example](../../examples/blood-suite/README.md) checks two [BloodTriage](https://github.com/0xkernveil/BloodTriage) model signals and compares rule revisions with [BloodDB](https://github.com/0xkernveil/BloodDB).
+The [read-only MCP server](../../mcp/README.md) exposes eight local tools, including `bloodlog_profile`, with Python's standard library. The [offline suite example](../../examples/blood-suite/README.md) checks two [BloodTriage](https://github.com/0xkernveil/BloodTriage) model signals and compares rule revisions with [BloodDB](https://github.com/0xkernveil/BloodDB).
 
 ## Before touching logs
 
@@ -85,6 +94,8 @@ scripts/diff-rules sigma examples/correlation/auth.yml examples/blooddb/revised.
 
 ```text
 bloodlog [scan|count] [OPTIONS] [FILE ...]
+bloodlog timeline --bucket 1m|5m|15m|1h|1d [--group-by FIELD] [--format text|json|ndjson] [FILE ...]
+bloodlog profile [--format text|json|ndjson] [OPTIONS] [FILE ...]
 bloodlog query 'SELECT ... FROM logs ...' [OPTIONS] [FILE ...]
 bloodlog vrl-check [PATH ...] [-r RULES] [--vrl-filter FILE] [--vrl-timezone TZ]
 bloodlog vrl -r PATH [-r PATH ...] [OPTIONS] [FILE ...]
@@ -104,13 +115,15 @@ bloodlog tree [-f tree|ndjson|json|html] [OPTIONS] [FILE ...]
 | `-s, --select FIELDS` | Comma-separated projection (supports nested paths `a.b.0`) |
 | `--group-by FIELDS` | Count by keys in first-seen order (`--top N` sorts descending) |
 | `--bucket DURATION` | Fixed UTC time buckets (`1m`, `5m`, `1h`, ...) |
+| `--max-depth` / `--max-fields` | Profile object depth (default 4) and path cap (default 1,024). Excess fields fail the query |
+| `--max-distinct` / `--max-value-bytes` / `--top-values` | Profile defaults to 1,000 retained scalars per field, 256 bytes per value and 5 displayed values |
 | `--time / --since / --until` | Explicit timestamp field and `[since, until)` filter |
 | `--vrl / --vrl-expr` | Ordered in-process VRL remap stages (`--vrl-filter` / `--vrl-filter-expr` for predicate) |
 | `-r, --rule PATH` | Sigma YAML or VRL rule file/directory (repeatable) |
 | `--sigma-mode auto\|linear` | `auto` uses logsource, EventID, literal & trigram indexes; `linear` disables indexes |
 | `--watermark / --late / --cooldown` | Bounded out-of-order windowing (`fail` or `drop`) and threshold suppression |
 | `-j, --threads N` | Up to `N` ordered partitions per batch (`1..32`, default `4`) |
-| `-f, --format TYPE` | `ndjson`, `json`, `html`, `tree`, `blooddb`, `blooddb-batch` |
+| `-f, --format TYPE` | `ndjson`, `json`, `text` (timeline and profile), `html`, `tree`, `blooddb`, `blooddb-batch` |
 | `-o, --output PATH` | Atomic create-only file output (never overwrites) |
 | `--with-source` | Emit `source: {path, record, row}` provenance |
 | `--skip-invalid` | Skip malformed lines / VRL row errors and report counts |

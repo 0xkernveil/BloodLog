@@ -39,6 +39,17 @@ class Evtx(unittest.TestCase):
         self.work = Path(tmp.name)
         self.path = self.work / "input file.evtx"
 
+    @unittest.skipUnless(SHORT.is_file(), "supply the pinned short EVTX sample")
+    def test_profile_matches_decoded_rows(self):
+        decoded = run_cli("scan", SHORT).stdout
+        expected = run_cli("profile", "-f", "json", data=decoded).stdout
+        for jobs in (1, 4):
+            proc = run_cli("profile", "-f", "json", "-j", jobs, "--stats", SHORT)
+            self.assertEqual(proc.stdout, expected)
+            stats = json.loads(proc.stderr)
+            self.assertEqual(stats["native_evtx_files"], 1)
+            self.assertEqual(stats["rows_profiled"], len(decoded.splitlines()))
+
     def test_strict_empty_sentinel_and_corruption(self):
         data = empty_log()
         self.path.write_bytes(data)

@@ -16,7 +16,9 @@ priv fn find_rules(mut paths: Vec<str>, path: str, depth: u64, vrl: bool) needs 
 }
 
 priv fn expand_rules(path: str) -> Vec<str> needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
-    let kind = std.sys.Fs.stat(path)?.kind
+    // Follow top-level symlinks (including Linux /dev/fd/<n> procfs links);
+    // find_rules still skips symlinks encountered while walking directories.
+    let kind = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.kind
     if kind == .File { return [path.clone()] }
     if kind != .Dir { fail Problem { message: "expected a Sigma file or directory: $path" } }
     let paths: Vec<str> = []

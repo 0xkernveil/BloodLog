@@ -24,6 +24,15 @@ It reads **NDJSON, JSON, CSV, raw text, Syslog, Linux auditd, Parquet, and Windo
 
 ---
 
+## Inspect field types and coverage
+
+```sh
+./bloodlog profile examples/auth.ndjson
+./bloodlog profile -f json --where 'event=failure' --top-values 3 examples/auth.ndjson
+```
+
+[`profile`](docs/cli.md#field-profiles) summarizes matched events in one pass after remapping and filtering. It separates missing fields from explicit nulls, preserves post-remap integer and float tokens, and ranks frequent scalar values. Choose a text table, a JSON summary or one NDJSON record per path. Check `distinct_truncated` before using a count or ranking. Field and memory limits fail explicitly.
+
 ## Timeline and exact distinct counts
 
 ```sh
@@ -36,7 +45,7 @@ Timeline orders occupied UTC buckets even for out-of-order inputs. Choose `1m`, 
 
 `count_distinct` excludes missing and null values. Repeated values in different files count once per group. The defaults allow 100,000 group keys and 100,000 distinct group/value pairs with a combined 64 MiB encoded key budget per reducer or worker. Set `--max-keys` and `--max-distinct` to lower the count limits. Each projected record, group key and DISTINCT pair is capped at 8 MiB. Use `--max-buffer-bytes N` to lower the partition output and combined key budgets. Overflow fails explicitly. See [memory limits](docs/architecture.md#memory-limits).
 
-The [read-only MCP server](mcp/README.md) exposes seven local tools with Python's standard library. The [offline suite example](examples/blood-suite/README.md) checks two [BloodTriage](https://github.com/0xkernveil/BloodTriage) model signals and compares rule revisions with [BloodDB](https://github.com/0xkernveil/BloodDB).
+The [read-only MCP server](mcp/README.md) exposes eight local tools, including `bloodlog_profile`, with Python's standard library. The [offline suite example](examples/blood-suite/README.md) checks two [BloodTriage](https://github.com/0xkernveil/BloodTriage) model signals and compares rule revisions with [BloodDB](https://github.com/0xkernveil/BloodDB).
 
 ## Why BloodLog?
 
@@ -223,8 +232,8 @@ We publish constraints upfront so you never hit surprises:
 ## Verify Everything Yourself
 
 ```sh
-make verify            # 64 native tests, check, lint, 43 CLI tests and 8 MCP tests
-make verify-vrl        # Rust VRL crate tests + 26 black-box VRL integration tests
+make verify            # native tests, check, lint, CLI and MCP integration tests
+make verify-vrl        # Rust VRL crate tests + black-box VRL integration tests
 make verify-evtx       # Rust EVTX crate tests + EVTX CLI tests
 make verify-embed      # standalone Blood package consumer + in-process VRL client
 make verify-blooddb    # real BloodDB branch/import/batch/diff integration suite

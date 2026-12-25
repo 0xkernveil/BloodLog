@@ -30,6 +30,35 @@ class Vrl(unittest.TestCase):
         path.write_text(code, encoding="utf-8")
         return path
 
+    def test_profile_after_remap_filter_where_and_time(self):
+        remap = '.http.status = to_int!(del(.code))\n.at = del(.clock)'
+        predicate = '.http.status == 401 || .http.status == 503'
+        program = self.script(remap)
+        gate = self.script(predicate, "filter.vrl")
+        rows = [{"code": value, "clock": i} for i, value in enumerate(["401", "401", "503", "200", "bad", "401"])]
+        args = ["profile", "-f", "json", "--where", "http.status<500", "--time", "at", "--since", 1,
+                "--until", 5, "--stats"]
+        run_cli(*args, "--vrl", program, data=ndjson(rows), expect=2)
+        results = []
+        for flags in (["--vrl", program, "--vrl-filter", gate],
+                      ["--vrl-expr", remap, "--vrl-filter-expr", predicate, "--vrl-mode", "runtime"]):
+            result = run_cli(*args, *flags, "--skip-invalid", data=ndjson(rows))
+            results.append(result.stdout)
+            stats = json.loads(result.stderr)
+            self.assertEqual((stats["vrl_input"], stats["vrl_errors"], stats["vrl_filtered"],
+                              stats["invalid"], stats["rows_profiled"]), (6, 1, 1, 1, 1))
+        expected = run_cli(*args, data='{"at":1,"http":{"status":401}}').stdout
+        self.assertEqual(results, [expected, expected])
+
+    def test_profile_native_vrl_filter_matches_runtime(self):
+        rows = ndjson([{"service": service, "bytes": n} for n, service in enumerate(["auth", "web", "auth"])])
+        args = ["profile", "-f", "json", "--stats", "--vrl-filter-expr", '.service == "auth"']
+        auto, runtime = [run_cli(*args, "--vrl-mode", mode, data=rows) for mode in ("auto", "runtime")]
+        self.assertEqual(auto.stdout, runtime.stdout)
+        self.assertEqual(json.loads(auto.stdout)["events"], 2)
+        self.assertEqual(json.loads(auto.stderr)["vrl_native"], 3)
+        self.assertEqual(json.loads(runtime.stderr)["vrl_native"], 0)
+
     def test_blooddb_portable_pack_identity(self):
         source = EXAMPLES / "auth.ndjson"
         packs = [self.work / folder for folder in ("before", "after")]
