@@ -31,7 +31,7 @@ It reads **NDJSON, JSON, CSV, raw text, Syslog, Linux auditd, Parquet, and Windo
 ./bloodlog profile -f json --where 'event=failure' --top-values 3 examples/auth.ndjson
 ```
 
-[`profile`](docs/cli.md#field-profiles) summarizes matched events in one pass after remapping and filtering. It separates missing fields from explicit nulls, preserves integer and float tokens, and ranks frequent scalar values. Choose a text table, a JSON summary or one NDJSON record per path. Check `distinct_truncated` before using a count or ranking. Field and memory limits fail explicitly.
+[`profile`](docs/cli.md#field-profiles) summarizes matched events in one pass after remapping and filtering. It separates missing fields from explicit nulls, preserves post-remap integer and float tokens, and ranks frequent scalar values. Choose a text table, a JSON summary or one NDJSON record per path. Check `distinct_truncated` before using a count or ranking. Field and memory limits fail explicitly.
 
 ## Timeline and exact distinct counts
 

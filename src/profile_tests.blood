@@ -125,3 +125,13 @@ test "profile budget includes evicted tokens across partitions" {
     let s = SchemaProfile {}
     assert (try merge_profile(mut s, p, all.schema)).is_err()
 }
+
+test "profile cutoff caches largest retained key across rejections and evictions" {
+    let p = options(["profile", "--max-distinct", "2"])?
+    let data = "{\"k\":\"d\"}\n{\"k\":\"c\"}\n{\"k\":\"z\"}\n{\"k\":\"y\"}\n{\"k\":\"b\"}\n{\"k\":\"d\"}\n{\"k\":\"a\"}\n{\"k\":\"c\"}"
+    let part = scan_part(data, p)
+    assert part.error.is_empty()
+    let .Some(f) = part.schema.fields.get_view("k") else { assert false; return }
+    assert f.overflow && f.cutoff == "\"b\"" && f.values.len() == 2
+    assert (f.values.get_cloned("\"a\"") ?? 0) == 1 && (f.values.get_cloned("\"b\"") ?? 0) == 1
+}

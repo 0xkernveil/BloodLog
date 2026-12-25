@@ -117,7 +117,7 @@ For the example above, the `http.status` row is
 
 - Each field contributes at most once per event. Duplicate keys use the last occurrence. `present` includes explicit nulls. `missing` is `events - present`.
 - Top-level keys have depth 1. Objects count at their own paths and expose children down to the depth limit. Arrays are terminal. In report paths a literal dot becomes `\.` and a backslash becomes `\\`, so a literal key `http.status` remains distinct from the nested path. This escaping applies only to profile output.
-- `types` lists observed counts for `string`, `int`, `float`, `bool`, `array`, `object` and `null`. Decimal points and exponents indicate floats. Scalar keys use decoded strings re-encoded as JSON, booleans and exact number tokens. Thus `"1"`, `1`, `1.0` and `1e0` are distinct. Nulls and containers never enter the value counts.
+- `types` lists observed counts for `string`, `int`, `float`, `bool`, `array`, `object` and `null`. Decimal points and exponents indicate floats. Scalar keys use decoded strings re-encoded as JSON, booleans and post-remap JSON number tokens. Thus `"1"`, `1`, `1.0` and `1e0` remain distinct unless a VRL remap reserializes numbers before profiling (read-only VRL predicates preserve original tokens). Nulls and containers never enter the value counts.
 
 | Option | Default | Range | Behavior |
 |---|---:|---:|---|
