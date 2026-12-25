@@ -1,0 +1,127 @@
+namespace bloodlog
+
+test "profile defaults, command scope and bounded options" {
+    let p = options(["profile"])?
+    assert p.action == .Profile && p.output == .Text
+    assert p.max_fields == 1024 && p.max_depth == 4 && p.top_values == 5
+    assert p.max_distinct == 1000 && p.max_value_bytes == 256
+    assert options(["query", "select count(distinct host) from logs"])?.max_distinct == 100000
+    for option in ["--top-values", "--max-depth", "--max-value-bytes", "--max-fields", "--max-distinct"] {
+        assert (try options(["profile", option.clone(), "0"])).is_err()
+        assert (try options(["profile", option.clone(), "100001"])).is_err()
+        assert (try options(["count", option.clone(), "1"])).is_err()
+    }
+    assert (try options(["profile", "--max-depth", "17"])).is_err()
+    assert (try options(["profile", "--limit", "3"])).is_err()
+    assert (try options(["profile", "-f", "html"])).is_err()
+}
+
+test "profile counts wire types including big integers and alternate float spellings" {
+    let p = options(["profile", "-f", "ndjson", "--top-values", "10"])?
+    let part = scan_part(r#"{"value":"1"}
+{"value":"\u0031"}
+{"value":1}
+{"value":1.0}
+{"value":1.00}
+{"value":1E0}
+{"value":18446744073709551616}
+{"value":true}
+{"value":{}}
+{"value":[]}
+{"value":null}
+{}"#, p)
+    assert part.error.is_empty() && part.matched == 12 && part.schema.fields.len() == 1
+    let .Some(f) = part.schema.fields.get_view("value") else { assert false; return }
+    assert f.present == 11 && f.types == [2, 2, 3, 1, 1, 1, 1]
+    assert f.values.len() == 7 && !f.overflow && f.oversized == 0
+    assert f.values.contains("1E0") && f.values.contains("18446744073709551616")
+    let top = top_scalars(f, 2)
+    assert top.len() == 2 && top[0].token == "\"1\"" && top[0].count == 2
+    assert top[1].token == "1" && top[1].count == 1
+}
+
+test "profile honors object depth, duplicate keys and literal dots" {
+    let data = r#"{"user":{"old":1},"user":{"name":2,"name":3,"data":{"x":4}},"user.name":false,"items":[{"x":5}]}"#
+    let p = options(["profile", "--max-depth", "2"])?
+    let part = scan_part(data, p)
+    assert part.error.is_empty() && part.schema.fields.len() == 5
+    assert part.schema.fields.contains("user.data") && part.schema.fields.contains("user\\.name")
+    assert !part.schema.fields.contains("user.data.x") && !part.schema.fields.contains("user.old")
+    let .Some(f) = part.schema.fields.get_view("user.name") else { assert false; return }
+    assert f.present == 1 && f.values.len() == 1 && f.values.contains("3")
+    assert scan_part(data, options(["profile", "--max-depth", "1"])?).schema.fields.len() == 3
+}
+
+test "profile retains exact counts for the smallest tokens across capped partitions" {
+    provide { std.sys.Stdio.Null } {
+        let p = options(["profile", "--max-distinct", "2", "--max-value-bytes", "2", "-f", "ndjson"])?
+        let state = Reducer { writer: start(p) }
+        for data in [r#"{"s":"b"}
+{"s":"z"}
+{"s":"a"}
+{"s":"abc"}"#, r#"{"s":"c"}
+{"s":"d"}
+{"s":"b"}
+{"s":"é"}"#] {
+            merge_part(mut state, p, scan_part(data, p), "test", 0)?
+        }
+        emit_profile(mut state.writer, p, state.schema, state.matched)?
+        assert state.writer.buffer.to_str()? == r#"{"field":"s","present":8,"missing":0,"null":0,"types":{"string":8},"distinct_count":2,"distinct_truncated":true,"oversized_values":1,"top_values":[{"value":"b","count":2},{"value":"a","count":1}]}
+"#
+    }
+}
+
+test "profile field and byte limits apply to worker and union" {
+    let p = options(["profile", "--max-fields", "1"])?
+    let a = scan_part(r#"{"host":"a"}"#, p)
+    let b = scan_part(r#"{"user":null}"#, p)
+    let s = SchemaProfile {}
+    merge_profile(mut s, p, a.schema)?
+    merge_profile(mut s, p, a.schema)?
+    assert s.bytes == a.schema.bytes
+    assert (try merge_profile(mut s, p, b.schema)).is_err()
+    assert scan_part(r#"{"host":"a","user":2}"#, p).error == PROFILE_FIELDS_LIMIT
+    p.max_buffer = a.schema.bytes
+    assert scan_part(r#"{"host":"a"}"#, p).error.is_empty()
+    let c = scan_part(r#"{"host":"b"}"#, p)
+    assert (try merge_profile(mut s, p, c.schema)).is_err()
+    p.max_buffer -= 1
+    assert scan_part(r#"{"host":"a"}"#, p).error == PROFILE_BYTE_LIMIT
+}
+
+test "profile marks only actual omissions and skips oversized UTF-8 without splitting" {
+    let p = options(["profile", "--max-value-bytes", "2", "--max-distinct", "1"])?
+    let part = scan_part("{\"x\":\"é\"}\n{\"x\":\"\\u00e9\"}\n{\"y\":\"日\"}", p)
+    let .Some(x) = part.schema.fields.get_view("x") else { assert false; return }
+    assert x.values.len() == 1 && !x.overflow && x.oversized == 0
+    assert (x.values.get_cloned("\"é\"") ?? 0) == 2
+    let .Some(y) = part.schema.fields.get_view("y") else { assert false; return }
+    assert y.oversized == 1 && y.values.is_empty() && y.present == 1
+}
+
+test "profile budget includes evicted tokens across partitions" {
+    let p = options(["profile", "--max-distinct", "2"])?
+    let data = r#"{"host":"zzzzzzzzzzzzzzzzzzzzzz"}
+{"host":"a"}
+{"host":"b"}
+{"host":"a"}"#
+    let all = scan_part(data, p)
+    assert all.error.is_empty()
+    p.max_buffer = all.schema.bytes
+    let bytes: [u8] = data
+    for jobs in 1..=4 {
+        let s = SchemaProfile {}
+        for span in split_batch(bytes, jobs) {
+            let part = scan_part(bytes[span.lo..span.hi], p)
+            assert part.error.is_empty()
+            merge_profile(mut s, p, part.schema)?
+        }
+        assert s.bytes == p.max_buffer
+        let .Some(f) = s.fields.get_view("host") else { assert false; return }
+        assert f.overflow && f.values.len() == 2 && (f.values.get_cloned("\"a\"") ?? 0) == 2
+    }
+    p.max_buffer -= 1
+    assert scan_part(data, p).error == PROFILE_BYTE_LIMIT
+    let s = SchemaProfile {}
+    assert (try merge_profile(mut s, p, all.schema)).is_err()
+}

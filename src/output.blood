@@ -39,7 +39,7 @@ priv struct Writer {
 
 priv fn start(plan: Plan) -> Writer {
     let w = Writer { format: plan.output, limit: plan.limit }
-    if plan.output == .Json { w.buffer.push_str("[") }
+    if plan.output == .Json && plan.action != .Profile { w.buffer.push_str("[") }
     if plan.output == .Html { html_header(mut w.buffer, plan) }
     w
 }
@@ -81,10 +81,10 @@ priv fn emit(mut w: Writer, raw: [u8]) needs { std.sys.Stdio } fails { std.sys.I
     if w.buffer.len() >= 65536 { flush(mut w)? }
 }
 
-priv fn finish(mut w: Writer, rows: u64, matched: u64, detections: u64, invalid: u64, unkeyed: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    if w.format == .Json { w.buffer.push_str("]\n") }
-    if w.format == .Html { html_footer(mut w, rows, matched, detections, invalid, unkeyed) }
-    flush(mut w)?
+priv fn finish(mut state: Reducer, p: Plan) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if p.output == .Json { state.writer.buffer.push_str(if p.action == .Profile { "]}\n" } else { "]\n" }) }
+    if p.output == .Html { html_footer(mut state.writer, state.rows, state.matched, state.detections, state.invalid, state.unkeyed) }
+    flush(mut state.writer)?
 }
 
 priv fn emit_lines(mut w: Writer, bytes: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError } {

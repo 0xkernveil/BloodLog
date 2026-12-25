@@ -37,6 +37,188 @@ class Queries(unittest.TestCase):
         self.addCleanup(self.work.cleanup)
         self.root = Path(self.work.name)
 
+    def test_profile_wire_types_presence_and_exact_tokens(self):
+        tokens = ['"1"', r'"\u0031"', '1', '1.0', '1.00', '1E0', '-0', '18446744073709551616',
+                  'true', 'false', 'null', '[1,2]', '{}']
+        data = "\n".join('{"value":' + token + '}' for token in tokens) + "\n{}"
+        proc = run_cli("profile", "-f", "json", "--top-values", 10, "--stats", "-", data=data)
+        report = json.loads(proc.stdout)
+        self.assertEqual((report["events"], report["field_count"], report["fields_truncated"]), (14, 1, False))
+        field, = report["fields"]
+        self.assertEqual((field["field"], field["present"], field["missing"], field["null"]), ("value", 13, 1, 1))
+        self.assertEqual(field["types"], {"string": 2, "int": 3, "float": 3, "bool": 2,
+                                          "null": 1, "array": 1, "object": 1})
+        self.assertEqual((field["distinct_count"], field["distinct_truncated"], field["oversized_values"]),
+                         (9, False, 0))
+        self.assertEqual(field["top_values"][0], {"value": "1", "count": 2})
+        for token in tokens[2:10]:
+            self.assertIn(('{"value":' + token + ',"count":1}').encode(), proc.stdout)
+        stats = json.loads(proc.stderr)
+        self.assertEqual((stats["rows_profiled"], stats["matched"], stats["emitted"]), (14, 14, 1))
+
+    def test_profile_nested_paths_duplicate_keys_and_formats(self):
+        data = (r'{"user":{"old":7},"user":{"name":"first","\u006eame":null},"user.name":false,'
+                r'"a":{"b":{"c":{"d":{"e":1}}}},"tags":[{"x":8}],"x\\y":"a\nb"}' + "\n" +
+                r'{"user":{"name":"sam"},"tags":null}')
+        report = json.loads(run_cli("profile", "-f", "json", data=data).stdout)
+        self.assertEqual(report["fields"], events("profile", "-f", "ndjson", data=data))
+        fields = {f["field"]: f for f in report["fields"]}
+        self.assertEqual(list(fields), ["a", "a.b", "a.b.c", "a.b.c.d", "tags", "user", "user.name",
+                                        r"user\.name", r"x\\y"])
+        self.assertEqual(fields["user.name"]["types"], {"null": 1, "string": 1})
+        self.assertEqual(fields["user.name"]["top_values"], [{"value": "sam", "count": 1}])
+        self.assertEqual(fields["tags"]["top_values"], [])
+        self.assertEqual(fields["tags"]["types"], {"array": 1, "null": 1})
+        self.assertEqual(fields["a.b.c.d"]["missing"], 1)
+        self.assertEqual(fields["a.b.c.d"]["types"], {"object": 1})
+        self.assertEqual(len(events("profile", "--max-depth", 1, "-f", "ndjson", data=data)), 5)
+        self.assertIn("a.b.c.d.e", [f["field"] for f in events("profile", "--max-depth", 5, "-f", "ndjson",
+                                                                data=data)])
+        text = run_cli("profile", data=data).stdout
+        self.assertEqual(text, run_cli("profile", "-f", "text", data=data).stdout)
+        self.assertEqual(len(text.splitlines()), len(fields) + 2)
+        self.assertIn(b"50.0%", text)
+        self.assertIn(b'"a\\nb" (1)', text)
+        self.assertIn(b"TOP VALUES", text)
+
+    def test_profile_deterministic_parallel_reduction_with_eviction(self):
+        rng = random.Random(37)
+        rows = [{"host": f"host-{rng.randrange(300):03}", "service": "auth" if i % 7 else "search",
+                 "http": {"status": rng.choice([200, 201, 202, 503])}, "bytes": rng.randrange(2000)}
+                for i in range(23000)]
+        paths = [self.root / name for name in ("first.ndjson", "last.ndjson")]
+        paths[0].write_text(ndjson(rows[:21000]))
+        paths[1].write_text(ndjson(rows[21000:]))
+        matched = [r for r in rows if r["service"] == "auth"]
+        counts = collections.Counter(r["host"] for r in matched)
+        kept = sorted(counts)[:47]
+        expected = [{"value": host, "count": counts[host]}
+                    for host in sorted(kept, key=lambda h: (-counts[h], h))[:7]]
+        args = ["profile", "-w", "service=auth", "--max-distinct", 47, "--top-values", 7, "--stats"]
+        for fmt in ("json", "ndjson", "text"):
+            one, four = [run_cli(*args, "-j", jobs, "-f", fmt, *paths) for jobs in (1, 4)]
+            self.assertEqual(one.stdout, four.stdout)
+            stats = json.loads(four.stderr)
+            self.assertEqual((stats["max_partitions"], stats["rows_profiled"]), (4, len(matched)))
+            self.assertGreater(stats["batches"], 2)
+            if fmt == "json":
+                fields = {f["field"]: f for f in json.loads(one.stdout)["fields"]}
+                self.assertEqual(fields["host"]["top_values"], expected)
+                self.assertEqual(fields["host"]["distinct_count"], 47)
+                self.assertTrue(fields["host"]["distinct_truncated"])
+                self.assertFalse(fields["http.status"]["distinct_truncated"])
+                self.assertEqual(fields["http.status"]["types"], {"int": len(matched)})
+
+    def test_profile_value_limits_and_ties(self):
+        values = ["z", "z", "z", "a", "b", "b", "a", "é", "日", "日"]
+        data = ndjson([{"host": v} for v in values])
+        args = ["profile", "-f", "ndjson", "--max-value-bytes", 2]
+        field, = events(*args, "--max-distinct", 2, data=data)
+        self.assertEqual(field["top_values"], [{"value": "a", "count": 2}, {"value": "b", "count": 2}])
+        self.assertEqual((field["distinct_count"], field["distinct_truncated"], field["oversized_values"]),
+                         (2, True, 2))
+        self.assertEqual(field["types"], {"string": len(values)})
+        field, = events(*args, "--top-values", 1, data=data)
+        self.assertEqual(field["top_values"], [{"value": "z", "count": 3}])
+        self.assertEqual((field["distinct_count"], field["distinct_truncated"]), (4, True))
+        field, = events(*args, "--max-distinct", 1, data='{"host":"é"}\n{"host":"é"}')
+        self.assertFalse(field["distinct_truncated"])
+        self.assertEqual(field["top_values"], [{"value": "é", "count": 2}])
+
+    def test_profile_input_filters_stats_and_atomic_output(self):
+        data = (b'{"service":"other"}\n{"service":"auth","at":9}\n{"service":"auth","at":10}\n'
+                b'{"service":"auth","at":11}\n{"service":"auth","at":12}\n'
+                b'{"service":"auth","at":"bad"}\ninvalid\n')
+        args = ["profile", "-f", "json", "--time", "at", "--since", 10, "--until", 12, "-w", "service=auth"]
+        path = self.root / "fields.json"
+        failed = run_cli(*args, "-o", path, data=data, expect=2)
+        self.assertIn(b"event time", failed.stderr)
+        self.assertFalse(path.exists())
+        self.assertFalse(run_cli("profile", "-f", "json", data=b"{}\nbad", expect=2).stdout)
+        result = run_cli(*args, "--skip-invalid", "--stats", "-o", path, data=data)
+        self.assertFalse(result.stdout)
+        stats = json.loads(result.stderr)
+        self.assertEqual((stats["rows"], stats["invalid"], stats["rows_profiled"], stats["field_count"]),
+                         (7, 2, 2, 2))
+        original = path.read_bytes()
+        report = json.loads(original)
+        self.assertEqual(report["events"], 2)
+        fields = {f["field"]: f for f in report["fields"]}
+        self.assertEqual(fields["at"]["top_values"], [{"value": 10, "count": 1}, {"value": 11, "count": 1}])
+        run_cli("profile", "-o", path, expect=2)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(list(self.root.iterdir()), [path])
+
+    def test_profile_empty_invalid_and_fail_closed_limits(self):
+        args = ["profile", "-f", "json"]
+        empty = {"events": 0, "field_count": 0, "fields_truncated": False, "fields": []}
+        self.assertEqual(json.loads(run_cli(*args).stdout), empty)
+        self.assertEqual(json.loads(run_cli(*args, "-w", "host exists", data="{}").stdout), empty)
+        self.assertEqual(events("profile", "-f", "ndjson"), [])
+        self.assertEqual(json.loads(run_cli(*args, data="{}\n{}").stdout), dict(empty, events=2))
+        for flag, limit in [("--max-depth", 16), ("--max-fields", 16384), ("--max-value-bytes", 65536),
+                            ("--max-distinct", 100000), ("--top-values", 100)]:
+            for bad in (0, -1, "abc", limit + 1):
+                run_cli(*args, flag, bad, expect=2)
+            run_cli(*args, flag, limit, flag, limit, expect=2)
+            run_cli("scan", flag, 1, expect=2)
+        for opts in (["--select", "x"], ["--bucket", "1m"], ["--limit", 1], ["--top", 1],
+                     ["--max-keys", 1], ["--with-source"], ["--group-by", "host"], ["--count"], ["-f", "html"]):
+            run_cli("profile", *opts, expect=2)
+        left, right = self.root / "left", self.root / "right"
+        left.write_text('{"host":"a"}')
+        right.write_text('{"http":{"status":200}}')
+        for opts, reason in [(["--max-fields", 2], b"--max-fields"), (["--max-buffer-bytes", 100], b"--max-buffer")]:
+            dest = self.root / "report"
+            proc = run_cli(*args, *opts, "--skip-invalid", "-o", dest, left, right, expect=2)
+            self.assertIn(reason, proc.stderr)
+            self.assertFalse(dest.exists())
+        self.assertIn(b"--max-fields", run_cli(*args, "--max-fields", 1, right, expect=2).stderr)
+
+    def test_profile_streams_wide_schema_through_writer(self):
+        data = json.dumps({f"field{i:04}": i for i in reversed(range(1024))})
+        proc = run_cli("profile", "-f", "json", "--stats", data=data)
+        self.assertGreater(len(proc.stdout), 65536)
+        fields = json.loads(proc.stdout)["fields"]
+        self.assertEqual([f["field"] for f in fields], sorted(json.loads(data)))
+        self.assertEqual(fields, events("profile", "-f", "ndjson", data=data))
+        self.assertEqual(json.loads(proc.stderr)["emitted"], 1024)
+
+    def test_profile_native_readers(self):
+        audit = "node=edge type=SYSCALL msg=audit(1710000000.017:123): pid=27\n" \
+                "node=edge type=EOE msg=audit(1710000000.017:123):"
+        for kind, data, name, value in [
+                ("ndjson", '{"host":"edge"}', "host", "edge"),
+                ("json", '[\n{"host": "edge"}\n]', "host", "edge"),
+                ("csv", 'host,bytes\nedge,002\n', "bytes", "002"),
+                ("raw", "  ready  \n", "message", "  ready  "),
+                ("syslog", "<34>Oct  9 10:11:12 edge service[123]: ready", "priority", 34),
+                ("auditd", audit, "audit_end", "eoe")]:
+            with self.subTest(kind=kind):
+                result = json.loads(run_cli("profile", "-f", "json", "-i", kind, "-", data=data).stdout)
+                self.assertEqual(result["events"], 1)
+                fields = {f["field"]: f for f in result["fields"]}
+                self.assertEqual(fields[name]["top_values"], [{"value": value, "count": 1}])
+        lines = run_cli("profile", "-i", "auditd", "--audit-mode", "line", "-f", "json", data=audit)
+        self.assertEqual(json.loads(lines.stdout)["events"], 2)
+
+    @unittest.skipUnless((ROOT / ".venv/bin/python").exists(), "optional readers are not installed")
+    def test_profile_parquet_row_parity(self):
+        try:
+            import pyarrow as pa
+            import pyarrow.parquet as pq
+        except ImportError:
+            self.skipTest("PyArrow required for Parquet")
+        rows = [{"host": f"h{i % 3}", "http": {"status": 200 + i % 2}, "latency_ms": i / 2,
+                 "bytes": None if i % 4 == 0 else i} for i in range(1100)]
+        path = self.root / "service.parquet"
+        pq.write_table(pa.Table.from_pylist(rows), path, row_group_size=100)
+        args = ["profile", "-f", "json", "-w", "http.status=200", "--stats"]
+        decoded = run_cli(*args, path)
+        self.assertEqual(json.loads(decoded.stderr)["adapter_files"], 1)
+        self.assertEqual(decoded.stdout, run_cli(*args, data=ndjson(rows)).stdout)
+        run_cli(*args, "--parquet-mode", "native", path, expect=2)
+
     def test_timeline_utc_sorted_groups_and_formats(self):
         data = ndjson([{"ts": "1970-01-01T01:05:00+01:00", "h": "z"},
                        {"ts": 299.99, "h": "a"}, {"ts": 0, "h": "a"},
@@ -100,8 +282,11 @@ sys.exit(p.returncode)
         small.write_bytes(b"{}\n" * 15000)
         big = self.root / "array.ndjson"
         big.write_text('{"ts":0,"x":["' + "a" * 1441792 + '"]}\n')
+        wide = self.root / "shared-prefix.ndjson"
+        wide.write_text(json.dumps({"a" * 131072: {f"field{i}": i for i in range(128)}}))
         paths = ",".join("x." + "0" * n for n in range(1, 65))
         for args, path, diagnostic in [
+                (["profile"], wide, b"profile byte limit"),
                 (["scan", "--select", "a" * 4096], small, b"event output"),
                 (["scan", "--select", paths], big, b"event output"),
                 (["count", "--group-by", paths], big, b"group limit"),

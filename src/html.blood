@@ -35,6 +35,7 @@ priv fn html_header(mut b: std.bytes.Bytes, p: Plan) {
     b.push_str(match p.action {
         .Scan => "Events"
         .Count => "Event count"
+        .Profile => "Field profile"
         .Group => if p.bucket > 0 { "Time buckets" } else { "Grouped events" }
         .Sigma => "Sigma matches"
         .VrlRules => "VRL matches"

@@ -14,6 +14,7 @@ priv struct Span {
 }
 
 priv struct Partial {
+    priv schema: SchemaProfile = SchemaProfile {}
     priv pairs: Map<str, u64> = Map.new()
     priv sigma_candidates: u64 = 0
     priv sigma_pruned: u64 = 0
@@ -35,6 +36,7 @@ priv struct Partial {
 }
 
 priv struct Reducer {
+    priv schema: SchemaProfile = SchemaProfile {}
     priv pairs: Set<str> = Set.new()
     priv distinct_counts: Map<str, u64> = Map.new()
     priv sigma_candidates: u64 = 0
@@ -126,6 +128,12 @@ priv fn collect_row(mut part: Partial, plan: Plan, row: std.json.DocNode, raw: [
         return
     }
     part.matched += 1
+    if plan.action == .Profile {
+        profile_object(mut part.schema, plan, row, "", 1) catch {
+            Problem { message } => part.error = message
+        }
+        return
+    }
     if plan.action == .Count {
         if plan.sql_distinct is .Some(k) { collect_distinct(mut part, plan, row, "", k) }
         return
@@ -203,6 +211,7 @@ priv fn scan_events(bytes: [u8], plan: Plan, kind: Input, consume: (mut Partial,
 
 priv fn merge_part(mut state: Reducer, plan: Plan, part: Partial, name: str, offset: u64) needs { std.sys.Stdio } fails { Problem, std.sys.IoError } {
     if !part.error.is_empty() { fail Problem { message: "$name:${offset + part.lines}: ${part.error}" } }
+    if plan.action == .Profile { merge_profile(mut state.schema, plan, part.schema)? }
     if plan.action == .Tree {
         for proc in part.processes { process_node(mut state.forest, mut state.writer, plan, proc, state.rows)? }
     }
@@ -270,14 +279,17 @@ priv fn finish_query(mut state: Reducer, plan: Plan) -> str needs { std.sys.Stdi
     if plan.action == .Count {
         let values = aggregates(plan, state.matched, state.pairs.len())
         emit(mut state.writer, "{$values}")?
+    } else if plan.action == .Profile {
+        emit_profile(mut state.writer, plan, state.schema, state.matched)?
     } else if plan.timeline {
         emit_timeline(mut state, plan)?
     } else if plan.action == .Group {
         emit_groups(mut state, plan)?
     }
-    finish(mut state.writer, state.rows, state.matched, state.detections, state.invalid, state.unkeyed)?
+    finish(mut state, plan)?
     if plan.stats || state.invalid > 0 || state.unkeyed > 0 || state.reorder.late > 0 {
         let extra = if plan.vrl.plan == 0 { "" } else { vrl_stats(state.vrl, plan.remap.rules.len()) }
+        if plan.action == .Profile { extra = "$extra,\"rows_profiled\":${state.matched},\"field_count\":${state.schema.fields.len()}" }
         if plan.watermark > 0 { extra = "$extra,\"late\":${state.reorder.late},\"reorder_peak\":${state.reorder.peak}" }
         if plan.cooldown > 0 { extra = "$extra,\"suppressed\":${state.suppressed}" }
         if plan.action == .Sigma {

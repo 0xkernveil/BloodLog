@@ -1,0 +1,145 @@
+namespace bloodlog
+
+priv const PROFILE_FIELDS_LIMIT: str = "profile field limit exceeded (--max-fields)"
+priv const PROFILE_BYTE_LIMIT: str = "profile byte limit exceeded (8 MiB path or --max-buffer-bytes)"
+priv const PROFILE_TYPES: [str; 7] = ["string", "int", "float", "bool", "array", "object", "null"]
+priv const PROFILE_NULL: u64 = 6
+
+priv struct FieldProfile {
+    priv present: u64 = 0
+    priv types: [u64; 7] = [0; 7]
+    priv values: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    priv oversized: u64 = 0
+    priv overflow: bool = false
+    priv longest: u64 = 0
+    priv reserved: u64 = 0
+}
+
+priv struct SchemaProfile {
+    priv fields: Map<str, FieldProfile> = Map.new()
+    priv bytes: u64 = 0
+}
+
+priv fn profile_slot(mut s: SchemaProfile, p: Plan, path: str) -> u64 fails { Problem } {
+    if s.fields.index_of_str_opt(path) is .Some(i) { return i }
+    if s.fields.len() >= p.max_fields { fail Problem { message: PROFILE_FIELDS_LIMIT } }
+    let size = path.len() + std.mem.size_of<str>() + std.mem.size_of<FieldProfile>()
+    if path.len() > MAX_RECORD || size > p.max_buffer - s.bytes { fail Problem { message: PROFILE_BYTE_LIMIT } }
+    s.bytes += size
+    s.fields.ensure_str(path, FieldProfile {})
+}
+
+// Until overflow, charge each exact token once. After overflow reserve the
+// longest eligible token seen for every slot. This upper bound only grows,
+// so even a worker whose longest token is later evicted fits the global budget.
+priv fn reserve_values(mut f: FieldProfile, mut used: u64, p: Plan, length: u64, overflow: bool) fails { Problem } {
+    f.longest = std.num.max(f.longest, length)
+    let slot = std.mem.size_of<str>() + std.mem.size_of<u64>()
+    let next = if overflow { p.max_distinct * (slot + f.longest) } else { f.reserved + slot + length }
+    if next - f.reserved > p.max_buffer - used { fail Problem { message: PROFILE_BYTE_LIMIT } }
+    used += next - f.reserved
+    f.reserved = next
+    f.overflow = overflow
+}
+
+// The global lexicographically smallest N tokens must be in the smallest N
+// of every partition in which they occur. Local eviction therefore loses
+// no counts for a retained value, even across files and parallel batches.
+priv fn profile_value(mut f: FieldProfile, mut used: u64, p: Plan, token: str, amount: u64) fails { Problem } {
+    let count = f.values.get_cloned(token) ?? 0
+    if count == 0 {
+        let full = f.values.len() == p.max_distinct
+        reserve_values(mut f, mut used, p, token.len(), full)?
+        if full {
+            if f.values.last_key_value_cloned() is .Some((last, _)) {
+                if std.text.cmp(token, last) != .Less { return }
+            }
+            let _ = f.values.pop_last()
+        }
+    }
+    f.values.insert(token.clone(), count + amount)
+}
+
+// Doc retains the original number token, including exponents, negative
+// zero and integers outside machine range. Never round through a float.
+priv fn profile_kind(v: std.json.DocNode) -> u64 {
+    match v.kind() {
+        .Str => 0
+        .Number => {
+            for b in v.raw_bytes() {
+                if b == '.' || b == 'e' || b == 'E' { return 2 }
+            }
+            1
+        }
+        .Bool => 3
+        .Array => 4
+        .Object => 5
+        .Null => PROFILE_NULL
+    }
+}
+
+priv fn profile_field(mut f: FieldProfile, mut used: u64, p: Plan, v: std.json.DocNode) fails { Problem } {
+    f.present += 1
+    f.types[profile_kind(v)] += 1
+    if v.is_null() || v.is_object() || v.is_array() { return }
+    let size = if v.is_str() { v.len() } else { v.raw_bytes().len() }
+    if size > p.max_value_bytes {
+        f.oversized += 1
+        return
+    }
+    let token = if v.is_str() { std.json.encode(v.as_str() ?? "") } else { as_text(v) }
+    profile_value(mut f, mut used, p, token, 1)?
+}
+
+// Escape literal separators in reports so that a dotted key and an object
+// path can both be present in one row. Arrays are terminal values.
+priv fn profile_path(prefix: str, move key: str, depth: u64) -> str {
+    if key.contains("\\") { key = key.replace("\\", "\\\\") }
+    if key.contains(".") { key = key.replace(".", "\\.") }
+    if depth == 1 { return move key }
+    "$prefix.$key"
+}
+
+priv fn profile_object(mut s: SchemaProfile, p: Plan, obj: std.json.DocNode, prefix: str, depth: u64) fails { Problem } {
+    // DocNode.get uses the last occurrence. Resolve duplicates on the
+    // current tape before descending into any possibly shadowed subtrees.
+    let last: Map<str, u64> = Map.new()
+    let members = obj.fields()
+    let i: u64 = 0
+    while members.next(obj) is .Some(item) {
+        if item.key().len() + prefix.len() > p.max_buffer { fail Problem { message: PROFILE_BYTE_LIMIT } }
+        last.insert(item.key_str(), i)
+        if last.len() > p.max_fields { fail Problem { message: PROFILE_FIELDS_LIMIT } }
+        i += 1
+    }
+    let fields = obj.fields()
+    i = 0
+    while fields.next(obj) is .Some(item) {
+        let at = i
+        i += 1
+        if last.len() != obj.len() && (last.lookup_bytes(item.key()) ?? at) != at { continue }
+        let path = profile_path(prefix, item.key_str(), depth)
+        let index = profile_slot(mut s, p, path)?
+        let entries = s.fields.values_view_mut()
+        profile_field(mut entries[index], mut s.bytes, p, item.value)?
+        if depth < p.max_depth && item.value.is_object() {
+            profile_object(mut s, p, item.value, path, depth + 1)?
+        }
+    }
+}
+
+priv fn merge_profile(mut s: SchemaProfile, p: Plan, part: SchemaProfile) fails { Problem } {
+    let paths = part.fields.keys_view()
+    let fields = part.fields.values_view()
+    for j in 0..paths.len() {
+        let index = profile_slot(mut s, p, paths[j])?
+        let entries = s.fields.values_view_mut()
+        entries[index].present += fields[j].present
+        entries[index].oversized += fields[j].oversized
+        for i in 0..PROFILE_TYPES.len() { entries[index].types[i] += fields[j].types[i] }
+        fields[j].values.for_each { token, count =>
+            profile_value(mut entries[index], mut s.bytes, p, token, count)?
+        }
+        if fields[j].overflow { reserve_values(mut entries[index], mut s.bytes, p, fields[j].longest, true)? }
+    }
+}

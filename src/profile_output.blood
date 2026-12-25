@@ -1,0 +1,123 @@
+namespace bloodlog
+
+priv struct FrequentValue {
+    priv token: str
+    priv count: u64
+}
+
+// The tree visits exact JSON tokens in lexical order. Stable insertion by
+// count keeps that order for ties and needs only K additional values.
+priv fn top_scalars(f: FieldProfile, limit: u64) -> Vec<FrequentValue> {
+    let top: Vec<FrequentValue> = []
+    f.values.for_each { token, count =>
+        if top.len() < limit || count > top[limit - 1].count {
+            if top.len() == limit { let _ = top.try_pop() }
+            let at = top.len()
+            top.push(FrequentValue { token: token.clone(), count })
+            while at > 0 && top[at - 1].count < count {
+                top.swap(at, at - 1)
+                at -= 1
+            }
+        }
+    }
+    top
+}
+
+priv fn profile_types(f: FieldProfile, json: bool) -> str {
+    let types = ""
+    for i in 0..PROFILE_TYPES.len() {
+        let n = f.types[i]
+        if n == 0 { continue }
+        if !types.is_empty() { types.push(if json { "," } else { ", " }) }
+        let name = PROFILE_TYPES[i]
+        types.push(if json { "\"$name\":$n" } else { "$name=$n" })
+    }
+    types
+}
+
+priv fn profile_json(mut line: std.bytes.Bytes, path: str, f: FieldProfile, events: u64, limit: u64) {
+    line.push_str("{\"field\":")
+    std.json.push_str(mut line, path)
+    line.push_str(",\"present\":${f.present},\"missing\":${events - f.present},\"null\":${f.types[PROFILE_NULL]}")
+    line.push_str(",\"types\":{${profile_types(f, true)}},\"distinct_count\":${f.values.len()}")
+    line.push_str(",\"distinct_truncated\":${f.overflow || f.oversized > 0},\"oversized_values\":${f.oversized},\"top_values\":[")
+    let first = true
+    for v in top_scalars(f, limit) {
+        if !first { line.push_byte(',') }
+        first = false
+        line.push_str("{\"value\":")
+        line.push_str(v.token)
+        line.push_str(",\"count\":${v.count}}")
+    }
+    line.push_str("]}")
+}
+
+@derive(Copy)
+priv struct ProfileWidths {
+    priv field: u64 = 5
+    priv types: u64 = 5
+    priv nulls: u64 = 4
+}
+
+priv fn profile_column(mut line: std.bytes.Bytes, text: str, width: u64) {
+    line.push_str(text)
+    for _ in std.text.str_width(text)..width { line.push_byte(' ') }
+    line.push_str("  ")
+}
+
+priv fn profile_header(mut b: std.bytes.Bytes, s: SchemaProfile, events: u64) -> ProfileWidths {
+    let widths = ProfileWidths {}
+    s.fields.for_each { path, f =>
+        // A single long name must not amplify every subsequent line.
+        widths.field = std.num.max(widths.field, std.num.min(48, std.json.str_encoded_len(path)))
+        widths.types = std.num.max(widths.types, profile_types(f, false).len())
+        widths.nulls = std.num.max(widths.nulls, "${f.types[PROFILE_NULL]}".len())
+    }
+    b.push_str("events=$events  fields=${s.fields.len()}\n")
+    profile_column(mut b, "FIELD", widths.field)
+    profile_column(mut b, "PRESENT", 7)
+    profile_column(mut b, "TYPES", widths.types)
+    profile_column(mut b, "NULL", widths.nulls)
+    profile_column(mut b, "DISTINCT", 8)
+    b.push_str("TOP VALUES\n")
+    widths
+}
+
+priv fn profile_text(mut line: std.bytes.Bytes, path: str, f: FieldProfile, events: u64, limit: u64, w: ProfileWidths) {
+    let percent = std.text.fmt_f64_fixed(f.present.to_f64() * 100.0 / events.to_f64(), 1)
+    let marker = if f.overflow || f.oversized > 0 { "+" } else { "" }
+    profile_column(mut line, std.json.encode(path), w.field)
+    profile_column(mut line, "$percent%", 7)
+    profile_column(mut line, profile_types(f, false), w.types)
+    profile_column(mut line, "${f.types[PROFILE_NULL]}", w.nulls)
+    profile_column(mut line, "${f.values.len()}$marker", 8)
+    if f.values.is_empty() { line.push_str("-") }
+    let first = true
+    for v in top_scalars(f, limit) {
+        if !first { line.push_str(", ") }
+        first = false
+        line.push_str(v.token)
+        line.push_str(" (${v.count})")
+    }
+    if f.overflow { line.push_str("  [distinct limit]") }
+    if f.oversized > 0 { line.push_str("  [oversized=${f.oversized}]") }
+}
+
+priv fn emit_profile(mut w: Writer, p: Plan, s: SchemaProfile, events: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let paths = s.fields.keys_view()
+    let fields = s.fields.values_view()
+    let order: Vec<u64> = []
+    for i in 0..paths.len() { order.push(i) }
+    order.sort_by { a, b => std.text.cmp(paths[a], paths[b]) }
+    let widths = ProfileWidths {}
+    if p.output == .Json {
+        w.buffer.push_str("{\"events\":$events,\"field_count\":${paths.len()},\"fields_truncated\":false,\"fields\":[")
+    } else if p.output == .Text { widths = profile_header(mut w.buffer, s, events) }
+    let line = std.bytes.Bytes.new()
+    for i in order {
+        line.clear()
+        if p.output == .Text { profile_text(mut line, paths[i], fields[i], events, p.top_values, widths) }
+        else { profile_json(mut line, paths[i], fields[i], events, p.top_values) }
+        emit(mut w, line.view_of())?
+    }
+}
