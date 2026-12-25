@@ -3,6 +3,7 @@
 ```text
 bloodlog [scan|count] [OPTIONS] [FILE ...]
 bloodlog timeline --bucket 1m|5m|15m|1h|1d [--group-by FIELD] [--format text|json|ndjson] [FILE ...]
+bloodlog profile [--format text|json|ndjson] [OPTIONS] [FILE ...]
 bloodlog query 'SELECT … FROM logs …' [OPTIONS] [FILE ...]
 bloodlog vrl-check [PATH ...] [-r RULES] [--vrl-filter FILE] [--vrl-timezone TZ]
 bloodlog vrl -r PATH [-r PATH ...] [OPTIONS] [FILE ...]
@@ -96,6 +97,40 @@ Grouped timelines sort groups by encoded key within each bucket. For example, on
 
 Timeline limits count buckets, while the key cap counts bucket/group combinations. SQL supports one DISTINCT field, optionally combined with count(*). JSON types remain distinct. At every depth, keys decode strings, preserve numeric spelling and array order, and sort object members by decoded name. For example, `[1.0]` and `[1.00]` count separately. Without GROUP BY an empty stream yields a single zero count.
 
+## Field profiles
+
+```sh
+./bloodlog profile --where 'event=failure' examples/auth.ndjson
+./bloodlog profile -f json --max-depth 2 --top-values 3 --stats examples/auth.ndjson
+printf '%s\n' '{"http":{"status":200}}' '{"http":{"status":null}}' '{}' | ./bloodlog profile -f ndjson
+```
+
+`profile` reads each input once and summarizes matched events across files. It runs after VRL remaps, the VRL predicate, `--where` and the time range. All input readers work, including Parquet through the rows adapter. Use `--skip-invalid` for recoverable row errors. Check `rows_profiled`, `invalid` and `field_count` in `--stats` on stderr.
+
+The default text table shows presence percentages, type counts, nulls, distinct counts and frequent values. JSON returns one object with `events`, `field_count`, `fields_truncated` and a sorted `fields` array. NDJSON emits the same field objects one per line at EOF. With no matches JSON has zero events and an empty array, and NDJSON emits nothing.
+
+For the example above, the `http.status` row is
+
+```json
+{"field":"http.status","present":2,"missing":1,"null":1,"types":{"int":1,"null":1},"distinct_count":1,"distinct_truncated":false,"oversized_values":0,"top_values":[{"value":200,"count":1}]}
+```
+
+- Each field contributes at most once per event. Duplicate keys use the last occurrence. `present` includes explicit nulls. `missing` is `events - present`.
+- Top-level keys have depth 1. Objects count at their own paths and expose children down to the depth limit. Arrays are terminal. In report paths a literal dot becomes `\.` and a backslash becomes `\\`, so a literal key `http.status` remains distinct from the nested path. This escaping applies only to profile output.
+- `types` lists observed counts for `string`, `int`, `float`, `bool`, `array`, `object` and `null`. Decimal points and exponents indicate floats. Scalar keys use decoded strings re-encoded as JSON, booleans and exact number tokens. Thus `"1"`, `1`, `1.0` and `1e0` are distinct. Nulls and containers never enter the value counts.
+
+| Option | Default | Range | Behavior |
+|---|---:|---:|---|
+| `--max-depth` | 4 | 1–16 | Deepest included field |
+| `--max-fields` | 1,024 | 1–16,384 | Fail if a new path would exceed this count |
+| `--max-distinct` | 1,000 | 1–100,000 | Retained scalar values per field |
+| `--max-value-bytes` | 256 | 1–65,536 | Skip larger scalars, measuring decoded string UTF-8 bytes or literal token bytes |
+| `--top-values` | 5 | 1–100 | Rank by descending count, then lexical JSON token order |
+
+If values exceed the distinct cap, the lexically smallest eligible tokens are retained. Their frequencies stay exact. `oversized_values` counts skipped occurrences. Either omission sets `distinct_truncated: true` (a `+` in text). In that case `distinct_count` is a lower bound and `top_values` ranks the retained tokens only. Merely filling the last slot leaves the count exact.
+
+Exceeding `--max-fields` or the [profile byte budget](architecture.md#memory-limits) exits 2, even with `--skip-invalid`. Successful reports always have `fields_truncated: false`. Use `-o PATH` for create-only file output.
+
 ## SELECT
 
 ```sql
@@ -185,7 +220,7 @@ NDJSON, JSON and HTML return links in arrival order. `-f tree` buffers a text ou
 - [BloodDB formats](blooddb.md) support document import and batch put operations. Use `--rule-id` for ad hoc correlations.
 - Stats include native EVTX file and worker counts, adapter files, late rows, reorder peak and cooldown suppressions when applicable.
 
-- NDJSON writes one record per line. JSON writes an array. HTML produces a standalone report. `--limit` still validates remaining input.
+- NDJSON writes one record per line. JSON writes an array for event and grouped results and a summary object for `profile`. HTML produces a standalone report where supported. `--limit` still validates remaining input.
 - `--with-source` wraps scan, Sigma or VRL hits with source.path, local record and global row. Row numbering precedes filtering.
 - `-o PATH` publishes a completed file without overwriting existing files. A failed stdout stream may be partial.
 - `--skip-invalid` skips malformed line records, invalid event times and VRL row errors. Structural failures remain fatal.
