@@ -200,6 +200,9 @@ def run_cli(cmd, fds, timeout, cancelled):
     except BaseException:
         terminate(proc)
         raise
+    # Cancellation can arrive during the final wait. The child is already reaped.
+    if cancelled.is_set():
+        raise ToolError("Cancelled")
     if status and data.rstrip().endswith(b"--max-buffer-bytes)"):
         if b"event output exceeds" in data:
             raise ToolError("Report exceeds 2 MiB. Narrow the selection.")

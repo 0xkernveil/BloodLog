@@ -157,11 +157,10 @@ test "candidate proof covers unbounded disjunction, negation and event IDs" {
 test "rule traversal checks the file cap inside a flat directory" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("rules")?
+        std.sys.write_text("rules/first.yml", SAMPLE_RULE)?
         std.sys.write_text("rules/last.yml", SAMPLE_RULE)?
         let paths: Vec<str> = []
         for _ in 0..99999 { paths.push("previous.yml") }
-        find_rules(mut paths, "rules", 0, false)?
-        assert paths.len() == 100000
         let result: Option<()> = try find_rules(mut paths, "rules", 0, false)
         assert result.is_none()
         assert paths.len() == 100000

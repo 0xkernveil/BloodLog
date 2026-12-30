@@ -43,6 +43,7 @@ class Queries(unittest.TestCase):
             with self.subTest(op=op):
                 row, = events("profile", "-f", "ndjson", "-w", f"v {op} null", data=data)
                 self.assertEqual(row["types"], types)
+                self.assertEqual(row["missing"], 0)
 
     def test_sigma_explicit_null_and_large_integer_filters(self):
         rules = self.root / "fields.yml"

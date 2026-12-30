@@ -59,6 +59,16 @@ class Vrl(unittest.TestCase):
         self.assertEqual(json.loads(auto.stderr)["vrl_native"], 3)
         self.assertEqual(json.loads(runtime.stderr)["vrl_native"], 0)
 
+    def test_bulk_check_accepts_piped_stdin_and_directory_symlink(self):
+        program = self.script(".tag = 1")
+        alias = self.work / "alias"
+        alias.symlink_to(self.work)
+        auth = VRL / "auth.vrl"
+        rows = events("vrl-check", auth, "/dev/stdin", alias, data=".ok = true\n")
+        self.assertEqual([row["file"] for row in rows], [str(auth), "/dev/stdin", str(alias / program.name)])
+        self.assertTrue(all(row["valid"] for row in rows))
+        self.assertEqual(rows[1]["writes"], [".ok"])
+
     def test_explicit_symlink_to_rule_directory(self):
         pack = self.work / "pack"
         pack.mkdir()

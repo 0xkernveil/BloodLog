@@ -226,21 +226,39 @@ print(json.dumps([resource.getrlimit(kind) for kind in kinds]))
     def test_cancellation_after_output_eof_reaps_child(self):
         server = runpy.run_path(str(SERVER))
         cancelled = threading.Event()
-        script = "import os,time; os.close(1); os.close(2); time.sleep(0.5)"
-        read = os.read
+        script = "import os,time; os.close(1); os.close(2); time.sleep(2)"
+        wait = subprocess.Popen.wait
 
-        def cancel_on_eof(fd, size):
-            data = read(fd, size)
-            if not data and size == 65536:
+        def cancel_after_poll(proc, timeout=None):
+            try:
+                return wait(proc, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                # The child has closed both streams and survived a full exit poll.
                 cancelled.set()
-            return data
+                raise
 
-        with mock.patch.object(os, "read", side_effect=cancel_on_eof), \
+        with mock.patch.object(subprocess.Popen, "wait", cancel_after_poll), \
                 mock.patch.object(os, "killpg", wraps=os.killpg) as killpg:
             with self.assertRaisesRegex(server["ToolError"], "Cancelled"):
                 server["run_cli"]([sys.executable, "-I", "-c", script], [], 5, cancelled)
             with self.assertRaises(ChildProcessError):
                 os.waitpid(killpg.call_args.args[0], os.WNOHANG)
+
+    def test_cancellation_during_final_wait_skips_cleanup(self):
+        server = runpy.run_path(str(SERVER))
+        cancelled = threading.Event()
+        wait = subprocess.Popen.wait
+
+        def cancel_before_return(proc, timeout=None):
+            status = wait(proc, timeout=timeout)
+            cancelled.set()
+            return status
+
+        with mock.patch.object(subprocess.Popen, "wait", cancel_before_return), \
+                mock.patch.object(os, "killpg") as killpg:
+            with self.assertRaisesRegex(server["ToolError"], "Cancelled"):
+                server["run_cli"]([sys.executable, "-I", "-c", "pass"], [], 5, cancelled)
+            killpg.assert_not_called()
 
     def test_root_required(self):
         for args in ([], ["--root", "/"]):
