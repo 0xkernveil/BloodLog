@@ -3,14 +3,17 @@ namespace bloodlog
 // Walk directories in a deterministic order, skipping symlinks inside them.
 // Explicit files may have any suffix. Rules never trigger network access.
 priv fn find_rules(mut paths: Vec<str>, path: str, depth: u64, vrl: bool) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
-    if depth > 64 || paths.len() > 100000 { fail Problem { message: "rule traversal limit exceeded" } }
+    if depth > 64 { fail Problem { message: "rule traversal limit exceeded" } }
     let entries = std.sys.Fs.list(path)?
     for entry in entries {
         let full = std.path.join(path, entry.name)
         if entry.kind == .Dir { find_rules(mut paths, full, depth + 1, vrl)? }
         else if entry.kind == .File {
             let include = if vrl { entry.name.ends_with(".vrl") } else { entry.name.ends_with(".yml") || entry.name.ends_with(".yaml") }
-            if include { paths.push(move full) }
+            if include {
+                if paths.len() >= 100000 { fail Problem { message: "rule traversal limit exceeded" } }
+                paths.push(move full)
+            }
         }
     }
 }

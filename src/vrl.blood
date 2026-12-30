@@ -202,7 +202,10 @@ priv fn compile_vrl(api: Vrl, cfg: RemapOptions, check: bool, mut native: VrlPre
 
 priv fn vrl_operand(mut list: Vec<VrlSource>, move operand: str) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
     if operand.is_empty() { fail Problem { message: "empty VRL program path" } }
-    if (try std.sys.Fs.stat(operand)) is .Ok(info) && info.kind == .Dir {
+    // Resolve explicit directory links. Let the compiler report missing
+    // files individually so bulk checks still cover the remaining paths.
+    let info = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(operand))
+    if info is .Ok(entry) && entry.kind == .Dir {
         let paths: Vec<str> = []
         find_rules(mut paths, operand, 0, true)?
         if paths.is_empty() { fail Problem { message: "no .vrl files in '$operand'" } }
@@ -211,6 +214,7 @@ priv fn vrl_operand(mut list: Vec<VrlSource>, move operand: str) needs { std.sys
             list.push(VrlSource { name: path.clone(), storage_id: std.path.relative(operand, path) })
         }
     } else {
+        if info is .Ok(entry) && entry.kind != .File { fail Problem { message: "expected a VRL file or directory: $operand" } }
         let label = std.path.file_name(operand) ?? fail Problem { message: "invalid VRL file '$operand'" }
         list.push(VrlSource { name: move operand, storage_id: move label })
     }

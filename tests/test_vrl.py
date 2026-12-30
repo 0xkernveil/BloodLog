@@ -59,6 +59,32 @@ class Vrl(unittest.TestCase):
         self.assertEqual(json.loads(auto.stderr)["vrl_native"], 3)
         self.assertEqual(json.loads(runtime.stderr)["vrl_native"], 0)
 
+    def test_explicit_symlink_to_rule_directory(self):
+        pack = self.work / "pack"
+        pack.mkdir()
+        (pack / "watch.vrl").write_text('.event == "failure"\n')
+        (pack / "loop").symlink_to(pack)
+        alias = self.work / "alias"
+        alias.symlink_to(pack)
+        for mode in ("auto", "runtime"):
+            rows = events("vrl", "-r", alias, "--vrl-mode", mode, EXAMPLES / "auth.ndjson")
+            self.assertEqual([r["rule_id"] for r in rows], [str(alias / "watch.vrl")] * 3)
+
+    def test_profile_preserves_post_remap_numeric_tokens(self):
+        data = "\n".join('{"n":' + token + '}' for token in ("-0", "0", "1.00", "1e0", "9007199254740993"))
+        args = ["profile", "-f", "json"]
+        original = run_cli(*args, data=data).stdout
+        self.assertEqual(json.loads(original)["fields"][0]["distinct_count"], 5)
+        for mode in ("auto", "runtime"):
+            gate = ["--vrl-filter-expr", "exists(.n)", "--vrl-mode", mode]
+            self.assertEqual(run_cli(*args, *gate, data=data).stdout, original)
+            remap = ["--vrl-expr", ".copy = .n", *gate]
+            mapped = run_cli("scan", *remap, data=data).stdout
+            expected = run_cli(*args, data=mapped).stdout
+            self.assertEqual(run_cli(*args, *remap, data=data).stdout, expected)
+            self.assertIn(b'"value":9007199254740993', expected)
+            self.assertNotIn(b'"value":1e0', expected)
+
     def test_blooddb_portable_pack_identity(self):
         source = EXAMPLES / "auth.ndjson"
         packs = [self.work / folder for folder in ("before", "after")]
