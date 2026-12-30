@@ -82,6 +82,17 @@ def pinned_file(root, name, stack):
         return fd
 
 
+def native_input(path):
+    name = Path(path).name.lower()
+    if name == "syslog" or name.endswith(".syslog"):
+        return "syslog"
+    if name.endswith((".audit", ".auditd", "audit.log")):
+        return "auditd"
+    if name.endswith(".json"):
+        return "json"
+    return "csv" if name.endswith(".csv") else "ndjson"
+
+
 def command(config, name, args, stack):
     schema = next(t["inputSchema"] for t in TOOLS if t["name"] == name)
     props = schema["properties"]
@@ -120,9 +131,7 @@ def command(config, name, args, stack):
         # Descriptor paths have no suffix. Infer only native text formats.
         kind = args.get("input")
         if not kind:
-            kinds = {{"json": "json", "csv": "csv", "syslog": "syslog", "audit": "auditd",
-                      "auditd": "auditd"}.get(Path(path).suffix.lower()[1:], "ndjson")
-                     for path in args["files"]}
+            kinds = {native_input(path) for path in args["files"]}
             if len(kinds) != 1:
                 raise ToolError("Supply one input format per call")
             kind = kinds.pop()
@@ -164,21 +173,30 @@ def run_cli(cmd, fds, timeout, cancelled):
     try:
         with proc.stdout, selectors.DefaultSelector() as selector:
             selector.register(proc.stdout, selectors.EVENT_READ)
+            eof = False
             while True:
                 if cancelled.is_set():
                     raise ToolError("Cancelled")
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise ToolError("Scan timed out. Narrow the selection or increase --timeout.")
-                if not selector.select(min(0.1, remaining)):
+                interval = min(0.1, remaining)
+                if eof:
+                    # Output can close before exit. Keep checking cancellation.
+                    try:
+                        status = proc.wait(timeout=interval)
+                        break
+                    except subprocess.TimeoutExpired:
+                        continue
+                if not selector.select(interval):
                     continue
                 chunk = os.read(proc.stdout.fileno(), 65536)
                 if not chunk:
-                    break
+                    eof = True
+                    continue
                 data.extend(chunk)
                 if len(data) > MAX_OUTPUT:
                     raise ToolError("Report exceeds 2 MiB. Narrow the selection.")
-        status = proc.wait(timeout=max(0.01, deadline - time.monotonic()))
     except BaseException:
         terminate(proc)
         raise

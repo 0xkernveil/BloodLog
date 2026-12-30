@@ -108,6 +108,15 @@ class MCP(unittest.TestCase):
         self.assertEqual(self.call("count", files=["events", "events"]), [{"count": 8}])
         self.call("query", error=True, files=files, sql="DROP TABLE logs")
 
+    def test_profile_infers_native_log_names(self):
+        for name, kind, line in [
+                ("syslog", "syslog", "Oct  9 10:11:12 host app: hello"),
+                ("audit.log", "auditd", 'type=SYSCALL msg=audit(1710000000.017:123): pid=27')]:
+            with self.subTest(name=name):
+                (self.root / name).write_text(line)
+                expected = self.call("profile", files=[name], input=kind)
+                self.assertEqual(self.call("profile", files=[name]), expected)
+
     def test_profile_bounds_and_filters(self):
         events = [{"service": "auth", "at": i, "http": {"status": status}, "host": host}
                   for i, (status, host) in enumerate([(200, "x"), (401, "b"), (403, "a"), (401, "long"), (500, "z")])]
@@ -213,6 +222,25 @@ print(json.dumps([resource.getrlimit(kind) for kind in kinds]))
                     os.waitpid(pid, os.WNOHANG)
                 with self.assertRaises(ProcessLookupError):
                     os.kill(pid, 0)
+
+    def test_cancellation_after_output_eof_reaps_child(self):
+        server = runpy.run_path(str(SERVER))
+        cancelled = threading.Event()
+        script = "import os,time; os.close(1); os.close(2); time.sleep(0.5)"
+        read = os.read
+
+        def cancel_on_eof(fd, size):
+            data = read(fd, size)
+            if not data and size == 65536:
+                cancelled.set()
+            return data
+
+        with mock.patch.object(os, "read", side_effect=cancel_on_eof), \
+                mock.patch.object(os, "killpg", wraps=os.killpg) as killpg:
+            with self.assertRaisesRegex(server["ToolError"], "Cancelled"):
+                server["run_cli"]([sys.executable, "-I", "-c", script], [], 5, cancelled)
+            with self.assertRaises(ChildProcessError):
+                os.waitpid(killpg.call_args.args[0], os.WNOHANG)
 
     def test_root_required(self):
         for args in ([], ["--root", "/"]):
