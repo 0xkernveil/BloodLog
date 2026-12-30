@@ -27,6 +27,8 @@ priv struct Plan {
     priv join_audit: bool = true
     priv audit_timeout: i64 = 2000000000
     priv audit_max_pending: u64 = 4096
+    priv export_parquet: bool = false
+    priv group_rows: u64 = 4096
     priv parquet_mode: ParquetMode = .Auto
     priv paths: Vec<str> = []
     priv remap: RemapOptions = RemapOptions {}
@@ -111,6 +113,7 @@ priv fn options(args: Vec<str>) -> Plan fails { Problem } {
     let p = Plan {}
     let i: u64 = 0
     if args.len() > 0 {
+        if args[0] == "export-parquet" { p.export_parquet = true; i = 1 }
         if args[0] == "scan" { i = 1 }
         if args[0] == "timeline" {
             p.timeline = true
@@ -257,6 +260,7 @@ priv fn options(args: Vec<str>) -> Plan fails { Problem } {
                 p.groups = field_list(argument(args, mut i)?)?
                 p.action = .Group
             }
+            "--row-group-rows" => p.group_rows = positive(argument(args, mut i)?, arg, 8192)?
             "--threads" => p.threads = positive(argument(args, mut i)?, arg, 32)?
             "--top" => {
                 p.limit = positive(argument(args, mut i)?, arg, std.u64.MAX)?
@@ -390,6 +394,11 @@ priv fn options(args: Vec<str>) -> Plan fails { Problem } {
     }
     if !p.bindings.is_empty() && p.action != .Sigma { fail Problem { message: "--define requires sigma" } }
     if !p.columns.is_empty() && !individual { fail Problem { message: "--select requires scan, sigma or vrl" } }
+    if p.export_parquet {
+        if p.action != .Scan || p.provenance || seen.contains("--format") || p.destination.is_empty() || p.destination == "-" {
+            fail Problem { message: "export-parquet requires scan options and -o FILE" }
+        }
+    } else if seen.contains("--row-group-rows") { fail Problem { message: "--row-group-rows requires export-parquet" } }
     if p.paths.is_empty() { p.paths.push("-") }
     if seen.contains("--rule-id") && (p.action != .Correlate || !db_format(p.output)) {
         fail Problem { message: "--rule-id requires correlate with BloodDB output" }

@@ -60,6 +60,7 @@ priv fn prepare_plan(mut p: Plan) fails { Problem } {
 
 priv fn close_query(mut state: Reducer, p: Plan) -> str needs { std.sys.Stdio } fails { Problem, std.sys.IoError } {
     if p.watermark > 0 { release_ready(mut state, p, std.i64.MAX)? }
+    if p.export_parquet { parquet_finish(mut state.parquet_out)? }
     finish_query(mut state, p)?
 }
 

@@ -1,0 +1,160 @@
+namespace bloodlog
+
+// Keep just the first group for inference. Every group is bounded independently
+// of input partitioning. The writer also retains one chunk descriptor per column.
+priv struct ParquetExport {
+    priv writer: Option<parquet.Writer> = .None
+    priv schema: Vec<parquet.Field> = []
+    priv index: Map<str, u64> = Map.new()
+    priv lines: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv rows: u64 = 0
+    priv chunks: u64 = 0
+}
+
+priv struct ColumnBuffer {
+    priv valid: Vec<bool> = []
+    priv strings: Vec<str> = []
+    priv integers: Vec<i64> = []
+    priv doubles: Vec<f64> = []
+    priv flags: Vec<bool> = []
+}
+
+priv fn parquet_schema(mut out: ParquetExport) fails { Problem } {
+    let kinds: Map<str, u64> = Map.new()
+    let doc = std.json.Doc.new()
+    let data = out.lines.view_of()
+    let pos: u64 = 0
+    while pos < data.len() {
+        let end = std.bytes.find_byte(data, pos, data.len(), '\n')
+        doc.parse_bytes_into(data[pos..end]) ?? fail Problem { message: "invalid Parquet input" }
+        pos = end + 1
+        let row = doc.root()
+        let fields = row.fields()
+        while fields.next(row) is .Some(entry) {
+            let name = entry.key_str()
+            if name.is_empty() || name.len() > 256 { fail Problem { message: "Parquet names require 1..256 bytes" } }
+            let kind = profile_kind(entry.value)
+            if kind == 1 && entry.value.as_i64().is_none() { kind = 5 }
+            let old = kinds.lookup(name) ?? PROFILE_NULL
+            if kind == PROFILE_NULL { kind = old }
+            if old != PROFILE_NULL && old != kind { kind = 5 }
+            kinds.insert(move name, kind)
+            if kinds.len() > 256 { fail Problem { message: "Parquet column limit exceeded (256)" } }
+        }
+    }
+    if kinds.is_empty() { fail Problem { message: "cannot infer Parquet columns from empty objects" } }
+    let names = kinds.keys_view().to_vec()
+    names.sort()
+    for name in names {
+        let kind: parquet.ColumnType = match kinds.lookup(name) ?? PROFILE_NULL {
+            0 => .String
+            1 => .Int64
+            2 => .Double
+            3 => .Boolean
+            _ => .Json
+        }
+        out.index.insert(name.clone(), out.schema.len())
+        out.schema.push(parquet.Field { name: name.clone(), column_type: kind, nullable: true })
+    }
+    let writer = parquet.Writer.new(out.schema, parquet.Writer.Options {
+        codec: .Uncompressed, dictionary: false, page_crc: true, max_statistics_bytes: 64
+    }) ?? fail Problem { message: "invalid Parquet schema" }
+    out.writer = .Some(move writer)
+}
+
+priv fn pad_column(mut c: ColumnBuffer, kind: parquet.ColumnType, n: u64) {
+    while c.valid.len() < n {
+        c.valid.push(false)
+        match kind {
+            .Boolean => c.flags.push(false)
+            .Int64 => c.integers.push(0)
+            .Double => c.doubles.push(0.0)
+            _ => c.strings.push("")
+        }
+    }
+}
+
+priv fn column_value(mut c: ColumnBuffer, field: parquet.Field, n: u64, v: std.json.DocNode) fails { Problem } {
+    if c.valid.len() > n { fail Problem { message: "duplicate Parquet field: ${field.name}" } }
+    let kind = field.column_type
+    pad_column(mut c, kind, n)
+    if v.is_null() { pad_column(mut c, kind, n + 1); return }
+    let error = Problem { message: "Parquet type changed or out of range: ${field.name}" }
+    match kind {
+        .Boolean => c.flags.push(v.as_bool() ?? fail error)
+        .Int64 => c.integers.push(v.as_i64() ?? fail error)
+        .Double => {
+            if profile_kind(v) != 2 { fail error }
+            db_number(v) ?? fail error
+            c.doubles.push(v.as_f64() ?? fail error)
+        }
+        .String => c.strings.push(v.as_str() ?? fail error)
+        _ => c.strings.push(std.text.from_utf8_slice(v.raw_bytes()) ?? fail error)
+    }
+    c.valid.push(true)
+}
+
+priv fn parquet_group(mut out: ParquetExport) needs { std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    if out.rows == 0 { return }
+    if out.writer.is_none() { parquet_schema(mut out)? }
+    out.chunks += out.schema.len()
+    if out.chunks > 65536 { fail Problem { message: "Parquet metadata limit exceeded (65536 column chunks)" } }
+    let buffers: Vec<ColumnBuffer> = []
+    for _ in out.schema { buffers.push(ColumnBuffer {}) }
+    let doc = std.json.Doc.new()
+    let data = out.lines.view_of()
+    let pos: u64 = 0
+    for n in 0..out.rows {
+        let end = std.bytes.find_byte(data, pos, data.len(), '\n')
+        doc.parse_bytes_into(data[pos..end]) ?? fail Problem { message: "invalid Parquet input" }
+        pos = end + 1
+        let row = doc.root()
+        let fields = row.fields()
+        while fields.next(row) is .Some(entry) {
+            let i = out.index.lookup_bytes(entry.key()) ?? fail Problem { message: "new field after first Parquet group: ${entry.key_str()}" }
+            column_value(mut buffers[i], out.schema[i], n, entry.value)?
+        }
+    }
+    let columns: Vec<parquet.Column> = []
+    for i in 0..buffers.len() {
+        let c = std.mem.replace(mut buffers[i], ColumnBuffer {})
+        let kind = out.schema[i].column_type
+        pad_column(mut c, kind, out.rows)
+        let values: parquet.Column.Values = match kind {
+            .Boolean => .Boolean(move c.flags)
+            .Int64 => .Int64(move c.integers)
+            .Double => .Double(move c.doubles)
+            _ => .String(move c.strings)
+        }
+        columns.push(parquet.Column { values: move values, valid: .Some(move c.valid) })
+    }
+    let writer = std.mem.replace(mut out.writer, .None) ?? fail Problem { message: "missing Parquet writer" }
+    let bytes: Vec<u8> = []
+    writer.write_row_group(columns, mut bytes) ?? fail Problem { message: "Parquet row group exceeds writer limits" }
+    std.sys.Stdio.write_out(bytes)?
+    out.writer = .Some(move writer)
+    out.lines.clear()
+    out.rows = 0
+}
+
+priv fn parquet_lines(mut out: ParquetExport, mut emitted: u64, p: Plan, data: [u8]) needs { std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let pos: u64 = 0
+    let cap = std.num.min(p.max_buffer, MAX_RECORD + 1)
+    while pos < data.len() && emitted < p.limit {
+        let end = std.bytes.find_byte(data, pos, data.len(), '\n') + 1
+        if end - pos > cap { fail Problem { message: "Parquet row exceeds buffer limit" } }
+        if out.rows == p.group_rows || out.lines.len() + end - pos > cap { parquet_group(mut out)? }
+        out.lines.push_bytes(data[pos..end])
+        out.rows += 1
+        emitted += 1
+        pos = end
+    }
+}
+
+priv fn parquet_finish(mut out: ParquetExport) needs { std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    parquet_group(mut out)?
+    let writer = std.mem.replace(mut out.writer, .None) ?? fail Problem { message: "no rows for Parquet schema" }
+    let bytes: Vec<u8> = []
+    parquet.Writer.finish(move writer, mut bytes) ?? fail Problem { message: "Parquet footer exceeds writer limits" }
+    std.sys.Stdio.write_out(bytes)?
+}

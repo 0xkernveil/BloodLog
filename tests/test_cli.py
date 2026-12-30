@@ -238,6 +238,63 @@ detection:
         self.assertEqual(json.loads(lines.stdout)["events"], 2)
 
     @unittest.skipUnless((ROOT / ".venv/bin/python").exists(), "optional readers are not installed")
+    def test_parquet_export_structure(self):
+        if __package__:
+            from .parquet_check import validate
+        else:
+            from parquet_check import validate
+        rows = [{"z": i, "b": i % 2 == 0, "a": None if i % 3 else "hello"} for i in range(5000)]
+        result = []
+        for threads in (1, 4):
+            path = self.root / f"{threads}.pq"
+            run_cli("export-parquet", "-j", threads, "-o", path, "--row-group-rows", 2000, data=ndjson(rows))
+            self.assertEqual(validate(path.read_bytes()), (["a", "b", "z"], [2000, 2000, 1000]))
+            result.append(path.read_bytes())
+            self.assertEqual(events("count", "--parquet-mode", "native", "-w", "z>=3000", path), [{"count": 2000}])
+        self.assertEqual(*result)
+        damaged = bytearray(result[0])
+        damaged[100] ^= 1
+        for bad in (damaged, damaged[:-1], damaged[:-8] + b"bad!PAR1"):
+            with self.assertRaises(ValueError):
+                validate(bad)
+
+    def test_parquet_export_roundtrip(self):
+        try:
+            import pyarrow.parquet as pq
+        except ImportError:
+            self.skipTest("PyArrow unavailable")
+        path = self.root / "rows.parquet"
+        rows = [{"s": "é\n", "a": 2**63 - 1, "b": True, "f": 1.25, "obj": {"a": 1}},
+                {"s": "", "a": -(2**63), "b": False, "f": -0.5, "obj": [1]},
+                {"s": None, "a": None, "f": None, "obj": None}]
+        run_cli("export-parquet", "-o", path, "--row-group-rows", 2, data=ndjson(rows))
+        table = pq.read_table(path)
+        self.assertEqual([str(table.schema.field(k).type) for k in ("a", "b", "f", "s")],
+                         ["int64", "bool", "double", "string"])
+        result = table.to_pylist()
+        for row in result:
+            if row["obj"] is not None:
+                row["obj"] = json.loads(row["obj"])
+        rows[-1]["b"] = None
+        self.assertEqual(result, rows)
+        try:
+            import duckdb
+        except ImportError:
+            return
+        self.assertEqual(duckdb.read_parquet(str(path)).select("a,b,f,s").fetchall(),
+                         [tuple(r[k] for k in "abfs") for r in rows])
+
+    def test_parquet_export_atomic_errors(self):
+        path = self.root / "rows.pq"
+        for data in ("", "{}", '{"a":1}\n{"b":2}', '{"a":1}\n{"a":"oops"}',
+                     '{"a":1,"a":2}', '{"f":2e999}', '{"a":1}\n{'):
+            run_cli("export-parquet", "--row-group-rows", 1, "-o", path, data=data, expect=2)
+            self.assertFalse(path.exists())
+        run_cli("export-parquet", "-o", path, "--select", "a", "--limit", 1, data='{"a":1}\n{"b":2}')
+        original = path.read_bytes()
+        run_cli("export-parquet", "-o", path, data='{"a":3}', expect=2)
+        self.assertEqual(original, path.read_bytes())
+
     def test_profile_parquet_row_parity(self):
         try:
             import pyarrow as pa

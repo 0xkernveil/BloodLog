@@ -5,6 +5,7 @@ priv const HELP: str = r#"BloodLog · stream and investigate local event logs
 
   bloodlog [scan|count] [OPTIONS] [FILE ...]    default input is stdin (-)
 
+  bloodlog export-parquet -o FILE [--row-group-rows N] [OPTIONS] [FILE ...]
   bloodlog timeline --bucket 1m|5m|15m|1h|1d [--group-by FIELD] [--format text|json|ndjson] [FILE ...]
   bloodlog profile [--format text|json|ndjson] [OPTIONS] [FILE ...]    field types and frequencies
   bloodlog query 'SELECT host, count(*), count(DISTINCT user) FROM logs GROUP BY host' FILE

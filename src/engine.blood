@@ -36,6 +36,7 @@ priv struct Partial {
 }
 
 priv struct Reducer {
+    priv parquet_out: ParquetExport = ParquetExport {}
     priv schema: SchemaProfile = SchemaProfile {}
     priv pairs: Set<str> = Set.new()
     priv distinct_counts: Map<str, u64> = Map.new()
@@ -242,6 +243,8 @@ priv fn merge_part(mut state: Reducer, plan: Plan, part: Partial, name: str, off
     let base = state.rows - part.rows
     if plan.action == .Sigma || plan.action == .VrlRules {
         emit_hits(mut state.writer, plan, part, name, offset, base)?
+    } else if plan.export_parquet {
+        parquet_lines(mut state.parquet_out, mut state.writer.emitted, plan, part.data.view_of())?
     } else if plan.provenance {
         emit_sourced(mut state.writer, part, name, offset, base)?
     } else if !part.data.is_empty() { emit_lines(mut state.writer, part.data.view_of())? }
