@@ -2,21 +2,21 @@
 # Install the pinned, checksum-verified compiler under this checkout only.
 set -eu
 cd "$(dirname "$0")/.."
-version=0.0.22
+version=0.0.28
 if [ "${1:-$version}" != "$version" ]; then
   echo "Expected the pinned Blood version $version" >&2
   exit 1
 fi
 case "$(uname -sm)" in
   'Darwin arm64') host=macos-arm64
-    archive_sha=c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4
-    binary_sha=ebe937efe9b4639d2767c8978a81a69ca41f9a3b7ffab14624a953df24d551c4 ;;
+    archive_sha=67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1
+    binary_sha=b08e3888f5d24aa9f7974c3585361fc6866b51a3793bbb1fc89dbab342969eef ;;
   'Linux x86_64') host=linux-x86_64
-    archive_sha=f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b
-    binary_sha=00ef5d447d5caaf6ee633e00cf645aeb4904c7fd9f0e381145721d99067bfc88 ;;
+    archive_sha=6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
+    binary_sha=988ce52183d0709b86602a9cc49d8a83282b25a636c196c384806868568cba10 ;;
   'Linux aarch64') host=linux-arm64
-    archive_sha=2a40114ff137097ea3910351f8859762712af567d5d4387ccf92ed15071da468
-    binary_sha=48eceb493da93ef4e7f7da98d719229f9f99392cf71f19b779f6cab2501159de ;;
+    archive_sha=657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce
+    binary_sha=352096ddb14ad462c8464e39ce1c2222098fda6a1f8b16ab679fafea10199853 ;;
   *) echo 'No pinned Blood release for this host.' >&2; exit 1 ;;
 esac
 verify_sha256() {

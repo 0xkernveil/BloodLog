@@ -3,7 +3,7 @@ namespace bloodlog
 @derive(Copy, Eq)
 priv enum ParquetMode { Auto, Rows, Native }
 
-// Native filtering is explicit. Blood 0.0.22 does not expose every Parquet
+// Native filtering is explicit. Blood 0.0.28 does not expose every Parquet
 // logical annotation, so an INT64 may otherwise be a timestamp. General
 // queries retain the logical types from the Arrow adapter.
 priv fn bind_column(meta: parquet.FileMetaData, pred: Predicate) -> parquet.Predicate fails { Problem } {

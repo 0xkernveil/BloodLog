@@ -7,7 +7,7 @@ description: Use BloodLog through its CLI for local streaming log analysis acros
 
 Stream, normalize, detect and correlate local event logs without a server or prior database import. Runs on files larger than RAM with bounded memory, deterministic ordering, and verifiable source row provenance.
 
-**v0.3.0 experimental** · CI targets macOS arm64 and Ubuntu 24.04 arm64 and x86_64 with pre-alpha Blood 0.0.22. In a checkout, run `make bootstrap && make` once (plus `make evtx` and `make vrl` if you need Windows EVTX or VRL), then `./bloodlog --help`. The [checked workflow](examples/agent_workflow.sh) uses only synthetic fixtures from the checkout.
+**v0.3.0 experimental** · CI targets macOS arm64 and Ubuntu 24.04 arm64 and x86_64 with pre-alpha Blood 0.0.28. In a checkout, run `make bootstrap && make` once (plus `make evtx` and `make vrl` if you need Windows EVTX or VRL), then `./bloodlog --help`. The [checked workflow](examples/agent_workflow.sh) uses only synthetic fixtures from the checkout.
 
 ## Inspect fields before writing filters
 

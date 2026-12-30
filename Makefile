@@ -1,4 +1,4 @@
-BLOOD_VERSION := 0.0.22
+BLOOD_VERSION := 0.0.28
 BLOOD ?= $(if $(wildcard .local/toolchain/blood),.local/toolchain/blood,blood)
 PYTHON ?= python3
 TEST_PYTHON ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,$(PYTHON))

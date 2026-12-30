@@ -9,7 +9,7 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-dc1d34?style=flat-square" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/version-v0.3.0%20experimental-18181b?style=flat-square" alt="v0.3.0 experimental" />
-  <img src="https://img.shields.io/badge/written%20in-Blood%200.0.22-dc1d34?style=flat-square" alt="Written in Blood 0.0.22" />
+  <img src="https://img.shields.io/badge/written%20in-Blood%200.0.28-dc1d34?style=flat-square" alt="Written in Blood 0.0.28" />
   <img src="https://img.shields.io/badge/formats-NDJSON%20%7C%20EVTX%20%7C%20auditd%20%7C%20VRL%20%7C%20Sigma-18181b?style=flat-square" alt="NDJSON EVTX auditd VRL Sigma" />
 </p>
 
@@ -20,7 +20,7 @@
 It reads **NDJSON, JSON, CSV, raw text, Syslog, Linux auditd, Parquet, and Windows EVTX** directly from files or stdin — remaps events in-process with [**VRL**](docs/vrl.md), executes **3,163+ SigmaHQ rules** with multi-stage indexing, correlates time windows with watermarks and cooldowns, reconstructs Windows & Linux process trees, and [**diffs before/after rule runs via BloodDB**](docs/blooddb.md) — all with zero servers, zero prior database import, and constant streaming memory on files larger than RAM.
 
 > [!NOTE]
-> **Independent project:** BloodLog is an independent open-source project built in Blood (`0.0.22`, pre-alpha) and is not officially affiliated with Anomaly, SigmaHQ, or Datadog/Vector. CI targets Apple Silicon and Ubuntu 24.04 on arm64 and x86_64.
+> **Independent project:** BloodLog is an independent open-source project built in Blood (`0.0.28`, pre-alpha) and is not officially affiliated with Anomaly, SigmaHQ, or Datadog/Vector. CI targets Apple Silicon and Ubuntu 24.04 on arm64 and x86_64.
 
 ---
 
@@ -125,7 +125,7 @@ Requires Make, Clang 16+, Git, `curl`, and `tar` on macOS 15+ (Apple Silicon), L
 git clone https://github.com/0xkernveil/BloodLog.git
 cd BloodLog
 
-make bootstrap    # downloads pinned Blood 0.0.22 compiler into .local/toolchain (SHA-256 verified)
+make bootstrap    # downloads pinned Blood 0.0.28 compiler into .local/toolchain (SHA-256 verified)
 make              # builds native ./build/bloodlog
 ./bloodlog --version
 ./bloodlog count -w 'event=failure' examples/auth.ndjson   # {"count":3}
@@ -220,7 +220,7 @@ Both rule versions produce **6 hits** — a naive count comparison sees zero dif
 
 We publish constraints upfront so you never hit surprises:
 
-- **Pre-alpha compiler:** Built on Blood `0.0.22`. CI targets macOS arm64 and Ubuntu 24.04 on arm64 and x86_64. Native Windows CLI builds are not supported yet.
+- **Pre-alpha compiler:** Built on Blood `0.0.28`. CI targets macOS arm64 and Ubuntu 24.04 on arm64 and x86_64. Native Windows CLI builds are not supported yet.
 - **No disk spill or persistent log store:** Single records are capped at `8 MiB`; groups, correlation windows, reorder buffers, and text trees enforce explicit memory caps (e.g., `64 MiB` per state budget) and fail cleanly on overflow.
 - **SQL subset:** Built-in `SELECT` covers filtering, projection, `GROUP BY`, `count(*)`, `count(DISTINCT field)`, `ORDER BY count`, and `LIMIT` on a single virtual `logs` stream — no joins or arbitrary expressions.
 - **Incomplete telemetry & negated Sigma rules:** `--strict-source` checks `logsource` labels, not field presence. In our synthetic negative controls, removing `ParentUser` from Sysmon 1 / Security 4688 caused a negated `fieldref` rule to emit 20,000 false positives — always verify schema completeness on partial telemetry.

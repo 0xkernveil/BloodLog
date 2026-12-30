@@ -4,7 +4,7 @@ BloodLog is an independent local log analysis CLI and Blood package ([v0.3.0 exp
 
 ## Build and verification
 
-Read the pinned [Blood skill](https://github.com/anomalyco/blood/blob/v0.0.22/skills/blood/SKILL.md) when working on Blood. A local checkout, when available, has it at `.local/blood/skills/blood/SKILL.md`. The compiler and standard library are pre-1.0. Keep the release, dependency lock and bootstrap hashes aligned.
+Read the pinned [Blood skill](https://github.com/anomalyco/blood/blob/v0.0.28/skills/blood/SKILL.md) when working on Blood. A local checkout, when available, has it at `.local/blood/skills/blood/SKILL.md`. The compiler and standard library are pre-1.0. Keep the release, dependency lock and bootstrap hashes aligned.
 
 ```sh
 make bootstrap

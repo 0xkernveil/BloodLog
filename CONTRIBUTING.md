@@ -12,7 +12,7 @@ make
 make verify
 ```
 
-Bootstrap checks pinned SHA-256 digests and installs the pre-alpha Blood 0.0.22 compiler under `.local/toolchain`. `make verify` runs native Blood tests, `blood check`, `blood lint`, a native build and the Python CLI suite.
+Bootstrap checks pinned SHA-256 digests and installs the pre-alpha Blood 0.0.28 compiler under `.local/toolchain`. `make verify` runs native Blood tests, `blood check`, `blood lint`, a native build and the Python CLI suite.
 
 - Run `make evtx && make verify-evtx` for the native Windows EVTX decoder (Rust).
 - Run `make vrl && make verify-vrl` for in-process VRL remapping and rule execution (Rust).

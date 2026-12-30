@@ -15,7 +15,7 @@ The [example manifest](../examples/embed/package.blood) uses `Dep { name: "blood
 
 ### A separate application
 
-A local `.Path` dependency in [Blood 0.0.22](https://github.com/anomalyco/blood/blob/v0.0.22/docs/guide/packages.md) needs a shared workspace. Place this `workspace.blood` in the common parent of the two directories.
+A local `.Path` dependency in [Blood 0.0.28](https://github.com/anomalyco/blood/blob/v0.0.28/docs/guide/packages.md) needs a shared workspace. Place this `workspace.blood` in the common parent of the two directories.
 
 ```blood
 Workspace { members: ["service", "bloodlog"] }
