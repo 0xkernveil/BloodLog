@@ -6,4 +6,8 @@ if [ ! -x "$BLOODLOG_ROOT/build/bloodlog" ]; then
     echo 'bloodlog: run make bootstrap && make in the BloodLog checkout' >&2
     exit 1
 fi
+if [ "${1:-}" = export-blooddb ]; then
+    shift
+    exec python3 -I "$BLOODLOG_ROOT/scripts/export_blooddb.py" "$@"
+fi
 exec "$BLOODLOG_ROOT/build/bloodlog" "$@"

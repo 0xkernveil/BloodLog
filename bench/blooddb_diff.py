@@ -7,6 +7,7 @@ from collections import Counter
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -157,6 +158,55 @@ def exercise(binary, tmp, vrl, sigma):
     run("batch", "--branch", "window_copy", "--atomic", data=ops)
     if diff("windows", "window_copy")["count"] or diff("main", "windows")["count"] != len(docs):
         raise AssertionError("batch, import or empty branch mismatch")
+    def direct(branch, command, *options, reject=False, tool=binary):
+        proc = subprocess.run([ROOT / "bloodlog", "export-blooddb", db, "--branch", branch,
+                               *options, "--", *command], env={**os.environ, "BLOODDB_BIN": str(tool)},
+                              cwd=ROOT, timeout=180, input=b"", capture_output=True)
+        if bool(proc.returncode) != reject:
+            raise AssertionError((proc.returncode, proc.stderr[:500]))
+        return proc.stderr if reject else json.loads(proc.stdout)
+
+    # Fail the second real transaction before publication. A changed prefix
+    # must be refused even if the command and source filename are unchanged.
+    for branch in ("direct", "direct_windows", "partial"):
+        run("branch", "create", branch)
+    guard = tmp / "interrupt"
+    guard.write_text("""#!/bin/sh
+if [ "$1" = batch ]; then
+    if [ -e "$0.once" ]; then exit 9; fi
+    touch "$0.once"
+fi
+exec "$REAL_BLOODDB" "$@"
+""".replace('"$REAL_BLOODDB"', shlex.quote(str(binary))))
+    guard.chmod(0o700)
+    checkpoint = tmp / "progress.json"
+    options = ("--checkpoint", checkpoint, "--batch-size", "2")
+    command = (*args, BASE, INPUT)
+    direct("direct", command, *options, reject=True, tool=guard)
+    if json.loads(checkpoint.read_text())["rows"] != 2 or diff("main", "direct")["count"] != 2:
+        raise AssertionError("incorrect transaction boundary")
+    resumed = direct("direct", command, *options)
+    if resumed["resumed"] != 2 or resumed["batches"] != 2 or diff("before", "direct")["count"]:
+        raise AssertionError("resume diverged from JSONL import")
+    if direct("direct", command, *options)["batches"]:
+        raise AssertionError("completed checkpoint replayed operations")
+    direct("direct", (*args, CHANGED, INPUT), *options, reject=True)
+    direct("direct", command, "--batch-size", "0", reject=True)
+    for extra in extras:
+        direct("direct_windows", (*extra, INPUT), "--batch-size", "2")
+    if diff("windows", "direct_windows")["count"]:
+        raise AssertionError("direct windows diverged from batch and import")
+    fixture = tmp / "changing.ndjson"
+    fixture.write_bytes((ROOT / INPUT).read_bytes())
+    changed_command = (*args, BASE, fixture)
+    progress = ("--checkpoint", tmp / "changed.json")
+    direct("partial", changed_command, *progress)
+    fixture.write_bytes(fixture.read_bytes().replace(b"alex", b"toby"))
+    if b"prefix differs" not in direct("partial", changed_command, *progress, reject=True):
+        raise AssertionError("changed evidence accepted")
+    run("batch", "--branch", "partial", "--atomic", data=ops)
+    if b"changed BloodDB head" not in direct("partial", changed_command, *progress, reject=True):
+        raise AssertionError("concurrent branch edit accepted")
     pack = {}
     if sigma is not None:
         from sigma_regression import PIN, test_cases
@@ -180,8 +230,13 @@ def exercise(binary, tmp, vrl, sigma):
                 run("batch", "--branch", branch, "--atomic", data=proc.stdout)
         if diff("pack", "pack_batch")["count"] or diff("main", "pack")["count"] != 851:
             raise AssertionError("different results or non-unique event identities")
+        run("branch", "create", "pack_direct")
+        direct("pack_direct", ("sigma", "-r", root / "rules", "--strict-source", "--", *files),
+               "--batch-size", "100")
+        if diff("pack", "pack_direct")["count"]:
+            raise AssertionError("direct Sigma export diverged")
         pack["sigma"] = {"revision": PIN, "files": len(files), "rows": stats["rows"],
-                         "unique_documents": 851, "import_batch_diff": 0}
+                         "unique_documents": 851, "direct_diff": 0, "import_batch_diff": 0}
     integrity = json.loads(run("verify"))
     if not integrity["ok"]:
         raise AssertionError(integrity)
@@ -191,7 +246,7 @@ def exercise(binary, tmp, vrl, sigma):
             "before": len(lines(before)), "after": len(lines(after)), "replay_diff": 0,
             "changes_by_record": expected, "other_documents": dict(Counter(d["type"] for d in docs)),
             "import_batch_diff": 0, "verified": True, "diff_helper_checked": True, "rotation_rejected": True,
-            "format": integrity["format"], **pack}
+            "direct_diff": 0, "resumed": resumed["resumed"], "format": integrity["format"], **pack}
 
 
 if __name__ == "__main__":

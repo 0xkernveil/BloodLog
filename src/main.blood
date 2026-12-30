@@ -5,6 +5,7 @@ priv const HELP: str = r#"BloodLog · stream and investigate local event logs
 
   bloodlog [scan|count] [OPTIONS] [FILE ...]    default input is stdin (-)
 
+  bloodlog export-blooddb DB [--branch NAME] [--batch-size N] [--checkpoint FILE] -- sigma|vrl|correlate ...
   bloodlog export-parquet -o FILE [--row-group-rows N] [OPTIONS] [FILE ...]
   bloodlog timeline --bucket 1m|5m|15m|1h|1d [--group-by FIELD] [--format text|json|ndjson] [FILE ...]
   bloodlog profile [--format text|json|ndjson] [OPTIONS] [FILE ...]    field types and frequencies
