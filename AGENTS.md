@@ -1,6 +1,6 @@
 # Working on BloodLog
 
-BloodLog is an independent local log analysis CLI and Blood package ([v0.3.0 experimental](https://github.com/0xkernveil/BloodLog), [MIT licensed](LICENSE)). The entry point is `bloodlog.main`. Blood code belongs in `src/`. The optional Rust modules live in `evtx/` and `vrl/`. Only full Parquet rows use the Python adapter in `scripts/formats.py`. The workspace includes a separate consumer in `examples/embed`.
+BloodLog is an independent local log analysis CLI and Blood package ([v0.4.0 experimental](https://github.com/0xkernveil/BloodLog), [MIT licensed](LICENSE)). The entry point is `bloodlog.main`. Blood code belongs in `src/`. The optional Rust modules live in `evtx/` and `vrl/`. Only full Parquet rows use the Python adapter in `scripts/formats.py`. The workspace includes a separate consumer in `examples/embed`.
 
 ## Build and verification
 

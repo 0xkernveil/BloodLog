@@ -19,3 +19,10 @@ test "OTLP input and malformed values" {
         assert (try otlp_record(mut b, "{}", "{}", raw)).is_err()
     }
 }
+
+test "OTLP auto detection waits only for a matching request prefix" {
+    let header: [u8] = " {\n \"resourceLogs\" : ["
+    for i in 0..header.len() { assert otlp_prefix(header[0..i]).is_none() }
+    assert otlp_prefix(header) == .Some(true)
+    assert otlp_prefix("{\"resourceId\"") == .Some(false)
+}

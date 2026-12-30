@@ -2,14 +2,16 @@ namespace bloodlog
 
 priv const BAD_OTLP: str = "invalid OTLP JSON log request"
 
-priv fn otlp_prefix(data: [u8]) -> bool {
+priv fn otlp_prefix(data: [u8]) -> Option<bool> {
     let pos: u64 = 0
     for part in ["{", "\"resourceLogs\"", ":", "["] {
         while pos < data.len() && blank(data[pos]) { pos += 1 }
-        if data.len() - pos < part.len() || !std.bytes.eq(data[pos..pos + part.len()], part) { return false }
+        let n = std.num.min(data.len() - pos, part.len())
+        if !std.bytes.eq(data[pos..pos + n], part[0..n]) { return .Some(false) }
+        if n < part.len() { return .None }
         pos += part.len()
     }
-    true
+    .Some(true)
 }
 
 priv fn otlp_attributes(mut b: std.bytes.Bytes, values: std.json.DocNode, depth: u64) fails { Problem } {

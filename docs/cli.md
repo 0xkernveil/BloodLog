@@ -144,13 +144,14 @@ Query one virtual table named `logs`. Supply paths as CLI operands. Put projecti
 
 ## Input formats
 
-`-i` or `--input` sets one format for all files. Auto detection uses each name. Unrecognized names and stdin default to NDJSON.
+`-i` or `--input` sets one format for all files. Auto detection uses the filename and checks for a leading OTLP request in JSON and line inputs. Unrecognized names and stdin otherwise default to NDJSON.
 
 | Format | Automatic selection | Contract |
 |---|---|---|
 | `ndjson`, `jsonl` | default | UTF-8 object per line. Blank lines ignored and final newline optional |
 | `raw` | explicit only | Nonempty UTF-8 line in `message` with surrounding whitespace retained |
 | `json` | .json | One object or a streamed array of objects. Pretty printing allowed |
+| `otlp` | .otlp, .otlp.json or leading `{"resourceLogs":[` | OTLP JSON log export requests |
 | `csv` | .csv | Comma-separated, strict quoting, up to 4,096 columns with unique nonempty headers |
 | `syslog` | .syslog or syslog | PRI, facility, severity, timestamp, host, app and message when available |
 | `auditd`, `audit` | .audit, .auditd or audit.log suffix | Requires type and audit message header. Node supplies host. Raw line retained |
@@ -163,6 +164,23 @@ Text input accepts a leading UTF-8 BOM. Supply an explicit year and zone before 
 printf '%s\n' '<34>Oct  9 10:11:12 edge app[237]: ready' | ./bloodlog -i syslog -s host,app,pid,message
 printf '%s\n' 'node=h1 type=SYSCALL msg=audit(1710000000.017:123): pid=27 ppid=1 exe="/bin/echo"' | ./bloodlog -i auditd -s host,pid,serial,timestamp
 ```
+
+### OTLP JSON
+
+```sh
+./bloodlog scan --format otlp examples/service.otlp.json
+./bloodlog query 'SELECT count(DISTINCT traceId) FROM logs' examples/service.otlp.json
+./bloodlog timeline --bucket 1m --group-by severityText examples/service.otlp.json
+```
+
+Use `-i otlp` or its alias `--format otlp` for one or more JSON export requests. Use `-i otlp -f json` to choose JSON output. Automatic recognition looks for the literal first key `resourceLogs` followed by an array, allowing whitespace. Use explicit input for escaped keys, long preambles and ambiguous streams. Use `-i json` or `-i ndjson` to inspect the original envelope.
+
+Each entry in `resourceLogs[].scopeLogs[].logRecords[]` yields one event. Place `resource` before `scopeLogs` and `scope` before `logRecords` when present. Late context is rejected because earlier records may already have been emitted. Empty arrays are valid. Source positions count records across envelopes within each file.
+
+- Read resource and scope metadata through `resource.attributes.service.name`, `scope.name`, `scope.version` and `scope.attributes`. Literal dotted keys in an attribute map take precedence over nested traversal.
+- `attributes` and `body` decode recursive AnyValue objects into JSON scalars, arrays and objects. Integers retain signed 64-bit precision, byte values keep their base64 text and nonfinite doubles keep their string spelling.
+- `severityNumber`, `severityText`, `flags`, `traceId` and `spanId` retain their names. IDs use lowercase hex. Both Unix nanosecond fields become integers. The derived UTC `timestamp` uses nonzero `timeUnixNano` first, then nonzero `observedTimeUnixNano`. No event time is invented if both are missing or zero.
+- Each framed value and normalized record is limited to 8 MiB. Resource and scope contexts each allow 1 MiB after normalization. AnyValue nesting allows 32 levels and each attribute list allows 16,384 unique keys. `--skip-invalid` skips record-level semantic errors. Broken framing and invalid context stop the stream. This reader accepts JSON files and pipes only, without an OTLP network listener.
 
 ### Linux auditd
 
@@ -195,6 +213,19 @@ VRL requires rows. Auto mode falls back to PyArrow for general queries, includin
 - `--parquet-mode rows` always streams PyArrow batches. Binary values use `$binary`.
 
 Metadata counts and statistics pruning do not validate every data page. Use `make formats` and the launcher for adapter support.
+
+### Parquet export
+
+```sh
+./bloodlog export-parquet --select host,user,event --row-group-rows 1024 -o auth.parquet examples/auth.ndjson
+./bloodlog count --parquet-mode native -w 'event=failure' auth.parquet
+```
+
+Use scan filters, projection, VRL and limits with a new output file. The native writer infers sorted, nullable top-level columns from the first group using the profile type classifier. Strings, signed 64-bit integers, doubles and booleans use physical typed columns. Mixed, nested, all-null and wider integer columns use JSON logical values. For those columns, parse non-null text as JSON when reading it back. Missing and explicit null both become Parquet null.
+
+Groups close at 4,096 rows by default (`--row-group-rows 1..8192`) or 8 MiB plus one newline of buffered row data, whichever comes first. `--max-buffer-bytes` can lower that limit. The export accepts at most 256 columns with names of 1–256 bytes and 65,536 column chunks across groups. These are separate bounds on input, typed buffers and footer growth, not a process RSS limit. The writer emits uncompressed PLAIN pages with CRCs.
+
+Empty results, duplicate columns, new fields after the first group and incompatible changes to typed columns fail without publishing a partial file. Project expected columns explicitly when fields are sparse. Use a fresh destination for each run.
 
 ## Temporal correlations
 

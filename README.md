@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-dc1d34?style=flat-square" alt="MIT License" /></a>
-  <img src="https://img.shields.io/badge/version-v0.3.0%20experimental-18181b?style=flat-square" alt="v0.3.0 experimental" />
+  <img src="https://img.shields.io/badge/version-v0.4.0%20experimental-18181b?style=flat-square" alt="v0.4.0 experimental" />
   <img src="https://img.shields.io/badge/written%20in-Blood%200.0.28-dc1d34?style=flat-square" alt="Written in Blood 0.0.28" />
   <img src="https://img.shields.io/badge/formats-NDJSON%20%7C%20EVTX%20%7C%20auditd%20%7C%20VRL%20%7C%20Sigma-18181b?style=flat-square" alt="NDJSON EVTX auditd VRL Sigma" />
 </p>
@@ -17,12 +17,22 @@
 
 **BloodLog** is a local streaming log analysis, detection, and correlation engine written in [**Blood**](https://github.com/anomalyco/blood).
 
-It reads **NDJSON, JSON, CSV, raw text, Syslog, Linux auditd, Parquet, and Windows EVTX** directly from files or stdin — remaps events in-process with [**VRL**](docs/vrl.md), executes **3,163+ SigmaHQ rules** with multi-stage indexing, correlates time windows with watermarks and cooldowns, reconstructs Windows & Linux process trees, and [**diffs before/after rule runs via BloodDB**](docs/blooddb.md) — all with zero servers, zero prior database import, and constant streaming memory on files larger than RAM.
+It reads **NDJSON, JSON, OTLP JSON, CSV, raw text, Syslog, Linux auditd, Parquet, and Windows EVTX** directly from files or stdin — remaps events in-process with [**VRL**](docs/vrl.md), compiles **3,163 SigmaHQ rules** with multi-stage indexing, correlates time windows with watermarks and cooldowns, reconstructs Windows & Linux process trees, and [**diffs before/after rule runs via BloodDB**](docs/blooddb.md) — all with zero servers, zero prior database import, and constant streaming memory on files larger than RAM.
 
 > [!NOTE]
 > **Independent project:** BloodLog is an independent open-source project built in Blood (`0.0.28`, pre-alpha) and is not officially affiliated with Anomaly, SigmaHQ, or Datadog/Vector. CI targets Apple Silicon and Ubuntu 24.04 on arm64 and x86_64.
 
 ---
+
+## Read OpenTelemetry logs and export typed rows
+
+```sh
+./bloodlog scan --input otlp --select timestamp,resource.attributes.service.name,body examples/service.otlp.json
+./bloodlog export-parquet -o auth.parquet --row-group-rows 4096 examples/auth.ndjson
+./bloodlog count auth.parquet
+```
+
+[OTLP JSON](docs/cli.md#otlp-json) streams one record at a time through the same analysis path as NDJSON. [Parquet export](docs/cli.md#parquet-export) runs entirely in Blood. Its first group fixes the schema. For detections, the [BloodDB sink](docs/blooddb.md#stream-detections-into-blooddb) writes atomic batches directly to an existing branch and can resume from a checkpoint.
 
 ## Inspect field types and coverage
 
@@ -208,15 +218,16 @@ Both rule versions produce **6 hits** — a naive count comparison sees zero dif
 | **NDJSON / JSONL** | Native Blood | One JSON object per line, stdin, multi-file streaming |
 | **Raw text (`-i raw`)** | Native Blood | Wraps each non-empty UTF-8 line as `{"message": "..."}` (ideal for VRL) |
 | **JSON** | Native Blood | Single object or streaming JSON array |
+| **OTLP JSON** | Native Blood | OpenTelemetry log requests, typed attributes and nanosecond timestamps |
 | **CSV** | Native Blood | Strict RFC-style quoting, multiline fields, up to 4,096 columns |
 | **Syslog** | Native Blood | RFC 3164 & RFC 5424 (`PRI`, `facility`, `severity`, `host`, `app`, `pid`, `raw`) |
 | **Linux `auditd`** | Native Blood | Multi-line event assembly by `(node, audit_id)` to `EOE`/timeout/EOF (`argv`, `paths`, `cwd`, `raw`, x86-64 & arm64) |
-| **Parquet** | Native Blood + optional PyArrow | Native metadata count & physical predicates; full rows via isolated `.venv` PyArrow |
+| **Parquet** | Native Blood + optional PyArrow | Native typed export, metadata counts and physical predicates, full rows via isolated `.venv` PyArrow |
 | **Windows EVTX** | Optional Rust module (`evtx 0.17`) | In-process BinXML decoding, CRC verification, automatic Sigma field & `logsource` normalization |
 
 ---
 
-## Honest Limitations (Experimental `v0.3.0`)
+## Honest Limitations (Experimental `v0.4.0`)
 
 We publish constraints upfront so you never hit surprises:
 

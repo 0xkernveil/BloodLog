@@ -79,7 +79,11 @@ priv fn stream(mut state: Reducer, p: Plan, name: str, fd: Option<std.os.Fd>) ne
     let prefix = std.bytes.Bytes.with_capacity(if kind == .Lines { BATCH } else { 65536 })
     if kind == .Otlp || (p.input == "auto" && (kind == .Lines || kind == .Json)) {
         let _ = read_text_chunk(fd, mut prefix, mut first)?
-        if kind == .Otlp || otlp_prefix(prefix.view_of()) {
+        // A pipe can split the identifying key across several reads.
+        while kind != .Otlp && prefix.len() < 4096 && otlp_prefix(prefix.view_of()).is_none() {
+            if read_chunk(fd, mut prefix)? == 0 { break }
+        }
+        if kind == .Otlp || (otlp_prefix(prefix.view_of()) ?? false) {
             return stream_otlp(mut state, p, name, fd, move prefix)?
         }
     }

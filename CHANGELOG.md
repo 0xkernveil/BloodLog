@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.4.0 (experimental)
+
+- Pinned Blood 0.0.28 and its packages. Bootstrap checks the archive and extracted compiler on macOS arm64, Linux arm64 and Linux x86-64.
+- Added [native Parquet export](docs/cli.md#parquet-export) using the same JSON type classification as field profiles, with sorted nullable columns and bounded row groups.
+- Added streaming [OTLP JSON input](docs/cli.md#otlp-json) with typed AnyValue decoding and nanosecond event time. The read-only MCP server also accepts OTLP and pinned Sigma correlation files.
+- Added [direct BloodDB export](docs/blooddb.md#stream-detections-into-blooddb) with guarded atomic batches, stable document IDs and replay-verified checkpoints.
+
 ## v0.3.0 (experimental)
 
 - Updated the compiler and dependencies to Blood 0.0.22. Bootstrap verifies the SHA-256 of both the downloaded archive and the compiler before use, including cached installations.

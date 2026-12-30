@@ -1,0 +1,21 @@
+{
+  "resourceLogs": [{
+    "resource": {
+      "attributes": [{"key": "service.name", "value": {"stringValue": "checkout"}}]
+    },
+    "scopeLogs": [{
+      "scope": {"name": "inventory", "version": "1.0"},
+      "logRecords": [{
+        "timeUnixNano": "1700000000000000001",
+        "observedTimeUnixNano": "1700000000000001000",
+        "severityNumber": 13,
+        "severityText": "WARN",
+        "body": {"stringValue": "Low stock"},
+        "attributes": [{"key": "remaining", "value": {"intValue": "2"}}],
+        "traceId": "1234567890abcdef1234567890abcdef",
+        "spanId": "1234567890abcdef",
+        "flags": 1
+      }]
+    }]
+  }]
+}

@@ -1,13 +1,13 @@
 ---
 name: bloodlog
-description: Use BloodLog through its CLI for local streaming log analysis across NDJSON, JSON, CSV, raw text, Syslog, Linux auditd, Parquet and Windows EVTX — including typed field profiles, UTC timeline histograms, exact distinct counts, read-only MCP, in-process VRL remapping/rules, indexed Sigma detection, temporal correlation windows, process trees, and versioned before/after rule diffing with BloodDB.
+description: Use BloodLog through its CLI for local streaming log analysis across NDJSON, JSON, OTLP JSON, CSV, raw text, Syslog, Linux auditd, Parquet and Windows EVTX — including typed field profiles, UTC timeline histograms, exact distinct counts, read-only MCP, in-process VRL remapping/rules, indexed Sigma detection, temporal correlation windows, process trees, and versioned before/after rule diffing with BloodDB.
 ---
 
 # BloodLog
 
 Stream, normalize, detect and correlate local event logs without a server or prior database import. Runs on files larger than RAM with bounded memory, deterministic ordering, and verifiable source row provenance.
 
-**v0.3.0 experimental** · CI targets macOS arm64 and Ubuntu 24.04 arm64 and x86_64 with pre-alpha Blood 0.0.28. In a checkout, run `make bootstrap && make` once (plus `make evtx` and `make vrl` if you need Windows EVTX or VRL), then `./bloodlog --help`. The [checked workflow](examples/agent_workflow.sh) uses only synthetic fixtures from the checkout.
+**v0.4.0 experimental** · CI targets macOS arm64 and Ubuntu 24.04 arm64 and x86_64 with pre-alpha Blood 0.0.28. In a checkout, run `make bootstrap && make` once (plus `make evtx` and `make vrl` if you need Windows EVTX or VRL), then `./bloodlog --help`. The [checked workflow](examples/agent_workflow.sh) uses only synthetic fixtures from the checkout.
 
 ## Inspect fields before writing filters
 
@@ -17,6 +17,17 @@ Stream, normalize, detect and correlate local event logs without a server or pri
 ```
 
 Use [`profile`](../../docs/cli.md#field-profiles) for presence, missing keys, explicit nulls, observed JSON types and frequent scalars after remapping and filtering. Text is the default. JSON returns a summary object and NDJSON emits one row per sorted path. Arrays are leaves. Check `distinct_truncated` on each field. When true, the distinct count is a lower bound and the ranking covers only retained values. Top values can contain sensitive data.
+
+## OTLP input and streaming exports
+
+```sh
+./bloodlog scan -i otlp -s timestamp,resource.attributes.service.name,body examples/service.otlp.json
+./bloodlog export-parquet -o events.parquet --row-group-rows 4096 examples/auth.ndjson
+```
+
+Use [OTLP JSON](../../docs/cli.md#otlp-json) for log requests with resource and scope metadata preceding their child arrays. Inspect field types before [Parquet export](../../docs/cli.md#parquet-export). The first group fixes the schema. Select stable fields and use a new file.
+
+For authorized database writes, use [export-blooddb](../../docs/blooddb.md#stream-detections-into-blooddb) with an intended branch and dedicated checkpoint. A failure may leave earlier batches committed. Replay the same command against the same snapshot to resume.
 
 ## Timeline and exact distinct counts
 

@@ -2,6 +2,23 @@
 
 Replay the same immutable log against two rule revisions. Stable document IDs make added, removed and changed hits visible in a branch diff.
 
+## Stream detections into BloodDB
+
+The `./bloodlog` launcher uses Python 3.10+ and the local BloodDB CLI. Set `BLOODDB_BIN` to override the sibling executable. Initialize an empty database or choose an existing branch you intend to update.
+
+```sh
+export BLOODDB_BIN=../blooddb/build/blooddb
+"$BLOODDB_BIN" init reports.bdb
+./bloodlog export-blooddb reports.bdb --branch main --batch-size 256 --checkpoint reports.progress -- \
+  sigma --strict-source -r examples/correlation/auth.yml examples/auth.ndjson
+```
+
+After `--`, supply a normal `sigma`, `vrl` or `correlate` invocation without output flags. The launcher pipes native `blooddb-batch` operations into `batch --atomic --if-head` and waits for each commit before reading the next batch. It verifies acknowledgment IDs and the resulting commit. Batches default to 512 documents, accept 1–4,096 and also close at 24 MiB. Atomicity applies per batch. A later parsing or database failure leaves earlier batches committed.
+
+Repeat the command from the same directory to resume. The checkpoint binds the database file identity, branch, producer command and branch head. The producer replays from the beginning and the sink checks a SHA-256 digest of the committed operation prefix before appending. Use immutable inputs or replay the same stdin prefix. The checkpoint contains hashes and progress, without event bodies. The summary reports total documents, resumed documents, new batches and the resulting head.
+
+A changed prefix, shorter stream or unexpected branch head stops the export. A crash between database commit and checkpoint replacement can also leave a head mismatch. Inspect the branch before replaying with a new checkpoint. Stable IDs preserve document identity on replay, but writes can add revision history. Use a new empty branch to avoid retaining detections from a previous run.
+
 ## One command
 
 Build BloodLog and [BloodDB](https://github.com/0xkernveil/BloodDB). The helper looks for `../blooddb/build/blooddb` or `BLOODDB_BIN`. The original measurements used blooddb 0.4.1-experimental.

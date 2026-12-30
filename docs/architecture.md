@@ -6,13 +6,13 @@ Reading, independent batch processing and ordered reduction overlap without load
 INPUT                   BLOOD WORKERS                      ORDERED REDUCER
 NDJSON / raw ───┐
 Syslog / auditd ├───►   split at record boundaries ──┐
-JSON / CSV ─────┤          decode → JSON tape        │
+JSON/CSV/OTLP ──┤          decode → JSON tape        │
                 │          VRL remap → VRL filter   ├──►  counts / groups
 EVTX / Arrow ───┘          predicate → projection    │     temporal windows
                           Sigma / VRL → rule hits ───┘     process instances
 Parquet metadata / native column filters ─────────────────► count
                                                                │
-                                               NDJSON · JSON · HTML · BloodDB
+                                               NDJSON · JSON · HTML · Parquet · BloodDB
 ```
 
 ## Planning and readers
@@ -24,6 +24,8 @@ The `vrl -r` command evaluates independent read-only rules after `--where`. Work
 The [entry point](../src/main.blood) compiles the plan before opening logs. Reader selection is per file unless the input format is explicit.
 
 [Text readers](../src/stream.blood) target 1 MiB batches and retain incomplete records. JSON and CSV framing uses `std.json.Framer` and `csv.StreamReader`. Workers reuse `std.json.Doc`.
+
+The [OTLP reader](../src/otlp_stream.blood) frames individual records and contexts. [AnyValue normalization](../src/otlp.blood) emits bounded JSON batches into the existing workers. The [Parquet writer](../src/parquet_export.blood) runs in partition order on projected rows. It drains each group into the atomic output file and writes a single footer at EOF. [The direct sink](../scripts/export_blooddb.py) runs outside the native process and uses pipe backpressure and guarded BloodDB transactions.
 
 [Native Parquet](../src/parquet.blood) uses read-only mmap, `parquet.read_metadata_slice` and `parquet.filter_sum_slice`. The general adapter runs the local isolated Python interpreter with `-I` and streams rows.
 

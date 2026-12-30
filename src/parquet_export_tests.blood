@@ -1,0 +1,12 @@
+namespace bloodlog
+
+test "Parquet export infers sorted nullable columns without rounding large integers" {
+    let out = ParquetExport {}
+    out.lines.push_str("{\"z\":null,\"a\":1,\"b\":true}\n{\"z\":18446744073709551616,\"a\":-2}\n")
+    parquet_schema(mut out)?
+    assert out.schema.len() == 3
+    assert out.schema[0].name == "a" && out.schema[0].column_type == .Int64
+    assert out.schema[1].nullable && out.schema[1].column_type == .Boolean
+    assert out.schema[2].column_type == .Json
+    assert (try options(["export-parquet", "-o", "file", "--row-group-rows", "8193"])).is_err()
+}

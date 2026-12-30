@@ -37,6 +37,23 @@ class Queries(unittest.TestCase):
         self.addCleanup(self.work.cleanup)
         self.root = Path(self.work.name)
 
+    def test_otlp_before_envelope_closes(self):
+        import selectors
+        with subprocess.Popen([CLI, "scan"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE) as proc:
+            try:
+                proc.stdin.write(b'{"resourceLogs":[{"scopeLogs":[{"logRecords":[{"body":{"stringValue":"early"}}')
+                proc.stdin.flush()
+                with selectors.DefaultSelector() as selector:
+                    selector.register(proc.stdout, selectors.EVENT_READ)
+                    self.assertTrue(selector.select(timeout=4), "blocked on the rest of the OTLP envelope")
+                self.assertEqual(json.loads(proc.stdout.readline())["body"], "early")
+                out, err = proc.communicate(b']}]}]}', timeout=5)
+                self.assertEqual((proc.returncode, out, err), (0, b"", b""))
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+
     def test_otlp_pipeline(self):
         attrs = [{"key": "service.name", "value": {"stringValue": "demo"}}]
         nested = {"kvlistValue": {"values": [{"key": "roles", "value": {

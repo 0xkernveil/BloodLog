@@ -1,6 +1,6 @@
 # Contributing to BloodLog
 
-BloodLog v0.3.0 is experimental and [MIT licensed](LICENSE). Use synthetic data in issues, tests and benchmarks. Follow the [security policy](SECURITY.md) for suspected vulnerabilities.
+BloodLog v0.4.0 is experimental and [MIT licensed](LICENSE). Use synthetic data in issues, tests and benchmarks. Follow the [security policy](SECURITY.md) for suspected vulnerabilities.
 
 ## Build and test
 

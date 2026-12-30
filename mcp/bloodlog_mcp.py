@@ -16,7 +16,7 @@ import threading
 import time
 
 HERE = Path(__file__).resolve().parent
-SERVER = {"name": "bloodlog", "version": "0.3.0"}
+SERVER = {"name": "bloodlog", "version": "0.4.0"}
 VERSIONS = ("2025-11-25", "2025-06-18", "2024-11-05")
 MAX_LINE = 65536
 MAX_OUTPUT = 2 * 1024 * 1024

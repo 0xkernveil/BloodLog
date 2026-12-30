@@ -22,9 +22,13 @@ The first command waits for newline-delimited JSON-RPC on stdin. The second runs
 | bloodlog_sigma_run | `{"rules":["rules/process.yml"],"files":["processes.ndjson"]}` |
 | bloodlog_tree | `{"files":["processes.ndjson"]}` |
 
-Successful calls return CLI JSON as text to preserve numeric spelling. Check `isError` before parsing. File suffixes select JSON, CSV, Syslog or auditd, otherwise NDJSON. Set `input` explicitly for raw lines or ambiguous names. Use one format per call. Timeline accepts `time` for a custom timestamp field. For EVTX, Parquet, VRL and file exports use the CLI.
+Successful calls return CLI JSON as text to preserve numeric spelling. Check `isError` before parsing. File suffixes select OTLP JSON (`.otlp` or `.otlp.json`), JSON, CSV, Syslog or auditd, otherwise NDJSON. Set `input` explicitly for raw lines or ambiguous names. Use one format per call. Timeline accepts `time` for a custom timestamp field. For EVTX, Parquet, VRL and file exports use the CLI.
 
 `bloodlog_profile` returns the [profile summary](../docs/cli.md#field-profiles) with one entry per field path. It accepts `files`, optional `input`, `where`, `time`, `since` and `until` strings, and integer options `max_depth`, `max_fields`, `max_distinct`, `max_value_bytes` and `top_values` with the CLI defaults and ranges. If `distinct_truncated` is true the count is a lower bound and only retained values are ranked. Top values include log content.
+
+## OpenTelemetry logs
+
+With the examples root, call `bloodlog_scan` with `{"files":["service.otlp.json"],"input":"otlp","select":"timestamp,resource.attributes.service.name,body"}`. Use `input: "otlp"` for other extensions. [Normalized fields](../docs/cli.md#otlp-json) are available to all event tools. `bloodlog_sigma_run` accepts an optional `correlation` path to a Sigma window file under the same root as the base rules. Database writes and Parquet export remain CLI-only.
 
 ## Boundaries
 
