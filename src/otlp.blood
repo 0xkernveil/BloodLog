@@ -1,0 +1,135 @@
+namespace bloodlog
+
+priv const BAD_OTLP: str = "invalid OTLP JSON log request"
+
+priv fn otlp_prefix(data: [u8]) -> bool {
+    let pos: u64 = 0
+    for part in ["{", "\"resourceLogs\"", ":", "["] {
+        while pos < data.len() && blank(data[pos]) { pos += 1 }
+        if data.len() - pos < part.len() || !std.bytes.eq(data[pos..pos + part.len()], part) { return false }
+        pos += part.len()
+    }
+    true
+}
+
+priv fn otlp_attributes(mut b: std.bytes.Bytes, values: std.json.DocNode, depth: u64) fails { Problem } {
+    if !values.is_array() || values.len() > 16384 { fail Problem { message: "invalid OTLP attributes" } }
+    let entries = values.elems()
+    let keys: Set<str> = Set.new()
+    b.push_byte('{')
+    while entries.next(values) is .Some(entry) {
+        let key = (entry.get("key") ?? fail Problem { message: BAD_OTLP }).as_str() ?? fail Problem { message: BAD_OTLP }
+        if !keys.is_empty() { b.push_byte(',') }
+        if !keys.insert(key.clone()) { fail Problem { message: "duplicate OTLP attribute" } }
+        std.json.push_str(mut b, key)
+        b.push_byte(':')
+        otlp_any(mut b, entry.get("value") ?? fail Problem { message: BAD_OTLP }, depth + 1)?
+    }
+    b.push_byte('}')
+}
+
+priv fn otlp_any(mut b: std.bytes.Bytes, v: std.json.DocNode, depth: u64) fails { Problem } {
+    let bad = Problem { message: "invalid OTLP AnyValue" }
+    if depth > 32 || !v.is_object() || v.len() > 1 { fail bad }
+    if v.len() == 0 { b.push_str("null"); return }
+    let fields = v.fields()
+    let item = fields.next(v) ?? fail bad
+    let x = item.value
+    match item.key_str() {
+        "stringValue" | "bytesValue" => std.json.push_str(mut b, x.as_str() ?? fail bad)
+        "boolValue" => {
+            if !x.is_bool() { fail bad }
+            b.push_bytes(x.raw_bytes())
+        }
+        "intValue" => b.push_i64(std.num.parse_i64(as_text(x)) ?? fail bad)
+        "doubleValue" => {
+            if x.is_number() { b.push_bytes(x.raw_bytes()) }
+            else {
+                let s = x.as_str() ?? fail bad
+                if s != "NaN" && s != "Infinity" && s != "-Infinity" { fail bad }
+                std.json.push_str(mut b, s)
+            }
+        }
+        "arrayValue" => {
+            if !x.is_object() { fail bad }
+            b.push_byte('[')
+            if x.get("values") is .Some(values) {
+                if !values.is_array() { fail bad }
+                let elems = values.elems()
+                let first = true
+                while elems.next(values) is .Some(elem) {
+                    if !first { b.push_byte(',') }
+                    first = false
+                    otlp_any(mut b, elem, depth + 1)?
+                }
+            }
+            b.push_byte(']')
+        }
+        "kvlistValue" => {
+            if !x.is_object() { fail bad }
+            if x.get("values") is .Some(values) { otlp_attributes(mut b, values, depth)? }
+            else { b.push_str("{}") }
+        }
+        _ => fail bad
+    }
+}
+
+// Decode one context or record, retaining forward-compatible metadata.
+priv fn otlp_fields(mut b: std.bytes.Bytes, obj: std.json.DocNode, record: bool) fails { Problem } {
+    if !obj.is_object() || obj.len() > 1024 { fail Problem { message: BAD_OTLP } }
+    let fields = obj.fields()
+    let names: Set<str> = Set.new()
+    let primary: u64 = 0
+    let observed: u64 = 0
+    while fields.next(obj) is .Some(entry) {
+        let key = entry.key_str()
+        let x = entry.value
+        let bad = Problem { message: "invalid OTLP field '$key'" }
+        if !names.insert(key.clone()) || (record && (key == "resource" || key == "scope" || key == "timestamp")) { fail bad }
+        if record || names.len() > 1 { b.push_byte(',') }
+        std.json.push_str(mut b, key)
+        b.push_byte(':')
+        match key {
+            "attributes" => otlp_attributes(mut b, x, 0)?
+            "body" => otlp_any(mut b, x, 0)?
+            "timeUnixNano" | "observedTimeUnixNano" => {
+                let n = std.num.parse_u64(as_text(x)) ?? fail bad
+                if n > std.i64.MAX.to_u64() { fail bad }
+                if key == "timeUnixNano" { primary = n } else { observed = n }
+                b.push_u64(n)
+            }
+            "severityNumber" | "flags" | "droppedAttributesCount" => {
+                let n = x.as_u64() ?? fail bad
+                if n > 4294967295 || (key == "severityNumber" && n > 24) { fail bad }
+                b.push_u64(n)
+            }
+            "traceId" | "spanId" => {
+                let id = x.as_str() ?? fail bad
+                let size: u64 = if key == "traceId" { 32 } else { 16 }
+                if !id.is_empty() && id.len() != size { fail bad }
+                for i in 0..id.len() {
+                    let c = id.byte(i)
+                    if !(c >= '0' && c <= '9' || c >= 'A' && c <= 'F' || c >= 'a' && c <= 'f') { fail bad }
+                }
+                std.json.push_str(mut b, std.text.ascii_lower_str(id))
+            }
+            "severityText" | "name" | "version" | "eventName" => std.json.push_str(mut b, x.as_str() ?? fail bad)
+            _ => b.push_bytes(x.raw_bytes())
+        }
+    }
+    if record && (primary != 0 || observed != 0) {
+        b.push_str(",\"timestamp\":")
+        std.json.push_str(mut b, iso((if primary != 0 { primary } else { observed }).to_i64()))
+    }
+}
+
+priv fn otlp_record(mut b: std.bytes.Bytes, resource: [u8], scope: [u8], raw: [u8]) fails { Problem } {
+    let doc = std.json.Doc.parse_bytes(raw) ?? fail Problem { message: BAD_OTLP }
+    b.push_str("{\"resource\":")
+    b.push_bytes(resource)
+    b.push_str(",\"scope\":")
+    b.push_bytes(scope)
+    otlp_fields(mut b, doc.root(), true)?
+    b.push_byte('}')
+    if b.len() > MAX_RECORD { fail Problem { message: "OTLP record exceeds 8 MiB" } }
+}

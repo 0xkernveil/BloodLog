@@ -37,6 +37,59 @@ class Queries(unittest.TestCase):
         self.addCleanup(self.work.cleanup)
         self.root = Path(self.work.name)
 
+    def test_otlp_pipeline(self):
+        attrs = [{"key": "service.name", "value": {"stringValue": "demo"}}]
+        nested = {"kvlistValue": {"values": [{"key": "roles", "value": {
+            "arrayValue": {"values": [{"stringValue": "admin"}, {"intValue": "9007199254740993"}]}}}]}}
+        records = [{"timeUnixNano": str(1700000000000000001 + i), "severityText": "WARN",
+                    "severityNumber": 13, "flags": 1, "body": {"stringValue": "failure"},
+                    "traceId": "AB" * 16, "spanId": "cd" * 8, "attributes": [{"key": "who", "value": nested}]}
+                   for i in range(3)]
+        records[-1]["observedTimeUnixNano"] = records[-1].pop("timeUnixNano")
+        envelope = {"resourceLogs": [{"resource": {"attributes": attrs}, "scopeLogs": [
+            {"scope": {"name": "auth", "version": "1", "attributes": attrs}, "logRecords": records}]}]}
+        data = json.dumps(envelope, indent=2)
+        result = events("scan", data=data)
+        self.assertEqual(len(result), 3)
+        self.assertEqual(result, events("scan", "--format", "otlp", data=data))
+        self.assertEqual(result[0]["traceId"], "ab" * 16)
+        self.assertEqual(result[0]["attributes"]["who"]["roles"], ["admin", 9007199254740993])
+        self.assertEqual(result[0]["scope"]["attributes"], {"service.name": "demo"})
+        self.assertEqual(result[2]["timestamp"], "2023-11-14T22:13:20.000000003Z")
+        self.assertEqual(events("count", "-w", "resource.attributes.service.name=demo", "--since",
+                                "1700000000000000002", data=data), [{"count": 2}])
+        self.assertEqual(events("query", "select count(distinct traceId) from logs", data=data),
+                         [{"count_distinct": 1}])
+        self.assertEqual(events("timeline", "--bucket", "1m", "-f", "ndjson", data=data)[0]["count"], 3)
+        self.assertEqual(json.loads(run_cli("profile", "-f", "json", data=data).stdout)["events"], 3)
+        self.assertTrue(events("correlate", "--by", "traceId", "--within", "1s", "--threshold", 3, data=data))
+        base = self.root / "base.yml"
+        window = self.root / "window.yml"
+        root = ROOT / "examples/correlation"
+        base.write_text((root / "auth.yml").read_text().replace("event:", "body:"))
+        window.write_text((root / "count.yml").read_text().replace("[host, user]", "[traceId]"))
+        cmd = ("sigma", "-r", base)
+        self.assertEqual(len(events(*cmd, data=data)), 3)
+        self.assertEqual(events(*cmd, data=data), events(*cmd, "--sigma-mode", "linear", data=data))
+        self.assertTrue(events(*cmd, "--correlation", window, data=data))
+
+    def test_otlp_framing_and_recovery(self):
+        prefix = '{"resourceLogs":[{"scopeLogs":[{"logRecords":['
+        suffix = ']}]}]}'
+        data = prefix + '{"body":{"intValue":"bad"}},{"body":{"intValue":"3"}}' + suffix
+        skipped = run_cli("scan", "-i", "otlp", "--skip-invalid", data=data)
+        self.assertEqual(json.loads(skipped.stdout)["body"], 3)
+        self.assertEqual(json.loads(skipped.stderr)["invalid"], 1)
+        for bad in (data, prefix, prefix + '{},' + suffix, '{"resourceLogs":{}}',
+                    prefix + '{"body":{"stringValue":"' + 'x' * (8 << 20) + '"}}' + suffix):
+            run_cli("count", "-i", "otlp", data=bad, expect=2)
+        path = self.root / "large.otlp"
+        row = json.dumps({"body": {"stringValue": "x" * 65536}})
+        path.write_text(prefix + ",".join([row] * 140) + suffix)
+        self.assertEqual(events("count", path), [{"count": 140}])
+        self.assertEqual(events("count", "-i", "otlp", data=(prefix + '{}' + suffix + '\n') * 3),
+                         [{"count": 3}])
+
     def test_profile_null_filters_inspect_the_field(self):
         data = '{}\n{"v":null}\n{"v":[]}\n{"v":[null]}\n{"v":[null,1]}'
         for op, types in [("=", {"null": 1}), ("!=", {"array": 3})]:

@@ -1,0 +1,125 @@
+namespace bloodlog
+
+// Walk only the envelope punctuation here. The JSON framer validates each
+// key, metadata object and record, including values split across reads.
+priv struct OtlpStream {
+    priv chunk: std.bytes.Bytes
+    priv pos: u64 = 0
+    priv lines: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv offset: u64 = 0
+    priv resource: Vec<u8> = std.bytes.of_str("{}")
+    priv scope: Vec<u8> = std.bytes.of_str("{}")
+}
+
+priv fn otlp_peek(mut s: OtlpStream, fd: Option<std.os.Fd>) -> Option<u8> needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    loop {
+        while s.pos < s.chunk.len() {
+            let b = s.chunk.view_of()[s.pos]
+            if !blank(b) { return .Some(b) }
+            s.pos += 1
+        }
+        s.chunk.clear()
+        s.pos = 0
+        if read_chunk(fd, mut s.chunk)? == 0 { return .None }
+    }
+}
+
+priv fn otlp_expect(mut s: OtlpStream, fd: Option<std.os.Fd>, ch: u8) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, Problem } {
+    if otlp_peek(mut s, fd)? != .Some(ch) { fail Problem { message: BAD_OTLP } }
+    s.pos += 1
+}
+
+priv fn otlp_value(mut s: OtlpStream, fd: Option<std.os.Fd>) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, Problem } {
+    let _ = otlp_peek(mut s, fd)? ?? fail Problem { message: BAD_OTLP }
+    let f = std.json.Framer.with_options(std.json.FramerOptions { max_value_bytes: .Some(MAX_RECORD) })
+    loop {
+        let data = s.chunk.view_of()[s.pos..s.chunk.len()]
+        match f.feed(data) {
+            .Value { span, consumed } => {
+                s.pos += consumed
+                return f.value(data, span).to_vec()
+            }
+            .NeedMore => {
+                s.chunk.clear()
+                s.pos = 0
+                if read_chunk(fd, mut s.chunk)? == 0 { fail Problem { message: "incomplete OTLP value" } }
+            }
+            .Invalid { reason, .. } => fail Problem { message: "invalid OTLP value ($reason, maximum 8 MiB)" }
+            .Eof => fail Problem { message: BAD_OTLP }
+        }
+    }
+}
+
+priv fn otlp_flush(mut s: OtlpStream, mut state: Reducer, p: Plan, name: str)
+    needs { VrlHost, std.tasks.Tasks, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    batch_as(mut state, p, s.lines.view_of(), name, mut s.offset, .Lines)?
+    s.lines.clear()
+}
+
+priv fn otlp_envelope(mut s: OtlpStream, mut state: Reducer, p: Plan, name: str, fd: Option<std.os.Fd>, level: u64)
+    needs { VrlHost, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Problem, std.sys.IoError } {
+    otlp_expect(mut s, fd, '{')?
+    let array = if level == 0 { "resourceLogs" } else if level == 1 { "scopeLogs" } else { "logRecords" }
+    if level == 1 { s.resource = std.bytes.of_str("{}") }
+    if level == 2 { s.scope = std.bytes.of_str("{}") }
+    let seen: Set<str> = Set.new()
+    let children = false
+    while otlp_peek(mut s, fd)? != .Some('}') {
+        if !seen.is_empty() { otlp_expect(mut s, fd, ',')? }
+        let raw_key = otlp_value(mut s, fd)?
+        let key = std.json.Cursor.new(raw_key).as_str() ?? fail Problem { message: BAD_OTLP }
+        if key.len() > 256 || seen.len() >= 128 || !seen.insert(key.clone()) { fail Problem { message: BAD_OTLP } }
+        otlp_expect(mut s, fd, ':')?
+        if key != array {
+            let raw = otlp_value(mut s, fd)?
+            if (level == 1 && key == "resource") || (level == 2 && key == "scope") {
+                if children { fail Problem { message: "OTLP $key must precede $array" } }
+                let doc = std.json.Doc.parse_bytes(raw) ?? fail Problem { message: BAD_OTLP }
+                let b = std.bytes.Bytes.new()
+                b.push_byte('{')
+                otlp_fields(mut b, doc.root(), false)?
+                b.push_byte('}')
+                if b.len() > BATCH { fail Problem { message: "OTLP context exceeds 1 MiB" } }
+                if level == 1 { s.resource = std.bytes.Bytes.into_vec(move b) }
+                else { s.scope = std.bytes.Bytes.into_vec(move b) }
+            }
+            continue
+        }
+        children = true
+        otlp_expect(mut s, fd, '[')?
+        let first = true
+        while otlp_peek(mut s, fd)? != .Some(']') {
+            if !first { otlp_expect(mut s, fd, ',')? }
+            first = false
+            if level < 2 { otlp_envelope(mut s, mut state, p, name, fd, level + 1)?; continue }
+            let raw = otlp_value(mut s, fd)?
+            let b = std.bytes.Bytes.new()
+            try { otlp_record(mut b, s.resource, s.scope, raw)? } catch {
+                Problem { message } => {
+                    if !p.skip { fail Problem { message: "$name: $message" } }
+                    // Route an invalid row through the normal skip/counter path.
+                    b.clear()
+                    b.push_str("null")
+                }
+            }
+            append_json(mut s.lines, b.view_of())
+            if s.lines.len() >= BATCH || fd.is_none() {
+                otlp_flush(mut s, mut state, p, name)?
+                if fd.is_none() { flush(mut state.writer)? }
+            }
+        }
+        s.pos += 1
+    }
+    s.pos += 1
+    if !children { fail Problem { message: "expected OTLP $array array" } }
+}
+
+priv fn stream_otlp(mut state: Reducer, p: Plan, name: str, fd: Option<std.os.Fd>, move prefix: std.bytes.Bytes)
+    needs { VrlHost, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Problem, std.sys.IoError } {
+    let s = OtlpStream { chunk: move prefix }
+    loop {
+        otlp_envelope(mut s, mut state, p, name, fd, 0)?
+        if otlp_peek(mut s, fd)?.is_none() { break }
+    }
+    otlp_flush(mut s, mut state, p, name)?
+}

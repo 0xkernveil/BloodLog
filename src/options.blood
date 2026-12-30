@@ -1,7 +1,7 @@
 namespace bloodlog
 
 @derive(Copy, Eq)
-priv enum Input { Lines, Json, Csv, Raw, Syslog, Audit, AuditEvent, Parquet, Evtx }
+priv enum Input { Otlp, Lines, Json, Csv, Raw, Syslog, Audit, AuditEvent, Parquet, Evtx }
 
 @derive(Copy, Eq)
 priv enum Output { Lines, Text, Json, Html, Tree, BloodDb, BloodDbBatch }
@@ -78,6 +78,7 @@ priv fn source(input: str, path: str) -> Input fails { Problem } {
         return match input {
             "ndjson" | "jsonl" => .Lines
             "json" => .Json
+            "otlp" => .Otlp
             "csv" => .Csv
             "raw" => .Raw
             "parquet" => .Parquet
@@ -88,6 +89,7 @@ priv fn source(input: str, path: str) -> Input fails { Problem } {
         }
     }
     let lower = std.text.ascii_lower_str(path)
+    if lower.ends_with(".otlp") || lower.ends_with(".otlp.json") { return .Otlp }
     if lower.ends_with(".csv") { return .Csv }
     if lower.ends_with(".json") { return .Json }
     if lower.ends_with(".syslog") || lower.ends_with("/syslog") || lower == "syslog" { return .Syslog }
@@ -173,6 +175,7 @@ priv fn options(args: Vec<str>) -> Plan fails { Problem } {
             "-r" | "--sigma" => "--rule"
             _ => arg.clone()
         }
+        if option == "--format" && i < args.len() && args[i] == "otlp" { option = "--input" }
         let key = if option == "--top" { "--limit" } else { option.clone() }
         if option != "--rule" && option != "--define" && option != "--vrl" && option != "--vrl-expr" && !seen.insert(key.clone()) {
             fail Problem { message: "duplicate option or conflicting values for $key" }

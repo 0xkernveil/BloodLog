@@ -29,6 +29,12 @@ priv fn lookup<T>(row: std.json.DocNode, key: Field, read: (std.json.DocNode) ->
 
 priv fn descend<T>(node: std.json.DocNode, key: Field, i: u64, read: (std.json.DocNode) -> T from {}) -> Option<T> from {} {
     if i == key.parts.len() { return .Some(read(node)) }
+    // OTLP attribute maps commonly use literal dotted semantic keys.
+    if i > 0 && key.parts[i - 1] == "attributes" && i + 1 < key.parts.len() {
+        let start: u64 = 0
+        for j in 0..i { start += key.parts[j].len() + 1 }
+        if node.get(key.name[start..key.name.len()]) is .Some(value) { return .Some(read(value)) }
+    }
     if node.is_array() {
         let at = std.num.parse_u64(key.parts[i]) ?? return .None
         return descend(node.at(at) ?? return .None, key, i + 1, read)

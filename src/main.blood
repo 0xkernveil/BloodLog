@@ -39,8 +39,9 @@ priv const HELP: str = r#"BloodLog · stream and investigate local event logs
       --vrl-filter-expr CODE  inline read-only VRL predicate
       --vrl-timezone TZ   default VRL time zone, e.g. Europe/Moscow (default UTC)
       --vrl-mode MODE     auto (default) or runtime to disable predicate optimization
-  -i, --input TYPE        auto, ndjson, json, csv, raw, syslog, auditd, parquet, evtx
+  -i, --input TYPE        auto, ndjson, json, otlp, csv, raw, syslog, auditd, parquet, evtx
                           make evtx for Windows logs, make parquet for full Arrow support
+      --format otlp       alias for --input otlp (OTLP JSON log requests)
       --audit-mode MODE   assemble audit events (event, default) or read each line (line)
       --audit-timeout D   audit event-time wait (default 2s, per file)
       --audit-max-pending N  bound active audit events (default 4096, also 64 MiB)

@@ -68,6 +68,35 @@ class MCP(unittest.TestCase):
         text = reply["content"][0]["text"]
         return text if error else json.loads(text)
 
+    def test_otlp_native_input(self):
+        path = self.root / "logs.otlp.json"
+        files = [path.name]
+        record = {"timeUnixNano": "1700000000000000001", "body": {"kvlistValue": {
+            "values": [{"key": "value", "value": {"intValue": "123"}}]}}}
+        path.write_text(json.dumps({"resourceLogs": [{"scopeLogs": [{"logRecords": [record]}]}]}))
+        event, = self.call("scan", files=files)
+        self.assertEqual(event["body"]["value"], 123)
+        self.assertTrue(event["timestamp"].endswith(".000000001Z"))
+        self.assertEqual(self.call("profile", files=files, input="otlp")["events"], 1)
+        self.assertEqual(self.call("query", files=files, sql="select count(distinct body.value) from logs"),
+                         [{"count_distinct": 1}])
+        path.write_text('{"resourceLogs": [')
+        self.call("scan", files=files, error=True)
+        path.write_text('{"resourceLogs":[{"scopeLogs":[{"logRecords":[{"body":{"stringValue":"' +
+                        "x" * (8 << 20) + '"}}]}]}]}')
+        self.call("scan", files=files, error=True)
+
+    def test_otlp_sigma_window(self):
+        root = ROOT / "examples/correlation"
+        (self.root / "base.yml").write_text((root / "auth.yml").read_text().replace("event:", "body:"))
+        (self.root / "window.yml").write_text((root / "count.yml").read_text().replace("[host, user]", "[severityText]"))
+        records = [{"timeUnixNano": str(1700000000000000000 + i), "severityText": "WARN",
+                    "body": {"stringValue": "failure"}} for i in range(3)]
+        (self.root / "events").write_text(json.dumps({"resourceLogs": [{"scopeLogs": [{"logRecords": records}]}]}))
+        args = dict(files=["events"], rules=["base.yml"], input="otlp")
+        self.assertEqual(len(self.call("sigma_run", **args, correlation="window.yml")), 1)
+        self.call("sigma_run", **args, correlation="../window.yml", error=True)
+
     def test_handshake_and_catalog(self):
         self.assertEqual(self.init["result"]["protocolVersion"], "2025-11-25")
         tools = self.request("tools/list", {})["result"]["tools"]

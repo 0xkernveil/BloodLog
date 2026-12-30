@@ -1,0 +1,21 @@
+namespace bloodlog
+
+test "OTLP AnyValue and exact observed nanoseconds" {
+    let b = std.bytes.Bytes.new()
+    otlp_record(mut b, "{}", "{}", r#"{"observedTimeUnixNano":"12","body":{"arrayValue":{"values":[{"intValue":"-9"},{"boolValue":true}]}}}"#)?
+    let doc = std.json.Doc.parse_bytes(b.view_of())?
+    assert event_time(doc.root(), .None) == .Some(12)
+    assert text_field(doc.root(), field("body.0")?) == .Some("-9")
+    assert text_field(doc.root(), field("body.1")?) == .Some("true")
+}
+
+test "OTLP input and malformed values" {
+    assert source("auto", "app.otlp.json")? == .Otlp
+    assert options(["--format", "otlp"])?.input == "otlp"
+    assert (try options(["--input", "ndjson", "--format", "otlp"])).is_err()
+    for raw in [r#"{"body":{"stringValue":5}}"#, r#"{"traceId":"1234"}"#, r#"{"timeUnixNano":"9223372036854775808"}"#,
+                r#"{"severityNumber":25}"#, r#"{"flags":-1}"#, r#"{"body":{"intValue":"1","boolValue":true}}"#] {
+        let b = std.bytes.Bytes.new()
+        assert (try otlp_record(mut b, "{}", "{}", raw)).is_err()
+    }
+}

@@ -75,10 +75,24 @@ priv fn pump(mut state: Reducer, p: Plan, name: str, interactive: bool, read: (m
 
 priv fn stream(mut state: Reducer, p: Plan, name: str, fd: Option<std.os.Fd>) needs { VrlHost, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, Problem } {
     let first = true
-    match source(p.input, name)? {
-        .Lines | .Raw | .Syslog | .Audit => pump(mut state, p, name, fd.is_none(), { mut b => try read_text_chunk(fd, mut b, mut first) })?
-        .Parquet | .Evtx | .AuditEvent => fail Problem { message: "internal decoder routing error" }
-        .Json => stream_json(mut state, p, name, fd)?
+    let kind = source(p.input, name)?
+    let prefix = std.bytes.Bytes.with_capacity(if kind == .Lines { BATCH } else { 65536 })
+    if kind == .Otlp || (p.input == "auto" && (kind == .Lines || kind == .Json)) {
+        let _ = read_text_chunk(fd, mut prefix, mut first)?
+        if kind == .Otlp || otlp_prefix(prefix.view_of()) {
+            return stream_otlp(mut state, p, name, fd, move prefix)?
+        }
+    }
+    match kind {
+        .Lines | .Raw | .Syslog | .Audit => pump(mut state, p, name, fd.is_none(), { mut b =>
+            if !prefix.is_empty() {
+                b.push_bytes(prefix.view_of())
+                prefix.clear()
+                .Ok(b.len())
+            } else { try read_text_chunk(fd, mut b, mut first) }
+        })?
+        .Otlp | .Parquet | .Evtx | .AuditEvent => fail Problem { message: "internal decoder routing error" }
+        .Json => stream_json(mut state, p, name, fd, move prefix, first)?
         .Csv => stream_csv(mut state, p, name, fd)?
     }
 }

@@ -77,16 +77,15 @@ priv fn feed_json(mut reader: JsonReader, chunk: [u8], mut lines: std.bytes.Byte
     }
 }
 
-priv fn stream_json(mut state: Reducer, p: Plan, name: str, fd: Option<std.os.Fd>) needs { VrlHost, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Problem, std.sys.IoError } {
+priv fn stream_json(mut state: Reducer, p: Plan, name: str, fd: Option<std.os.Fd>, move chunk: std.bytes.Bytes, initial: bool) needs { VrlHost, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Problem, std.sys.IoError } {
     let reader = JsonReader {}
-    let chunk = std.bytes.Bytes.with_capacity(65536)
     let lines = std.bytes.Bytes.new()
     let offset: u64 = 0
-    let first = true
+    let first = initial
     loop {
-        chunk.clear()
-        if read_text_chunk(fd, mut chunk, mut first)? == 0 { break }
+        if chunk.is_empty() && read_text_chunk(fd, mut chunk, mut first)? == 0 { break }
         feed_json(mut reader, chunk.view_of(), mut lines, name)?
+        chunk.clear()
         if lines.len() >= BATCH || fd.is_none() {
             batch(mut state, p, lines.view_of(), name, mut offset)?
             lines.clear()

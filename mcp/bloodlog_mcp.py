@@ -25,7 +25,7 @@ CAPABILITIES = {"tools": {"listChanged": False}}
 TEXT = {"type": "string", "minLength": 1, "maxLength": 4096}
 PATHS = {"type": "array", "items": TEXT, "minItems": 1, "maxItems": 32,
          "description": "Relative paths to regular files beneath the configured root"}
-FORMATS = ["ndjson", "json", "csv", "raw", "syslog", "auditd"]
+FORMATS = ["ndjson", "json", "otlp", "csv", "raw", "syslog", "auditd"]
 INPUT = {"files": PATHS, "input": {"type": "string", "enum": FORMATS}}
 FILTER = {**INPUT, "where": TEXT}
 BUCKETS = ["1m", "5m", "15m", "1h", "1d"]
@@ -53,7 +53,7 @@ TOOLS = [
     tool("profile", "Summarize field presence, JSON types and frequent scalar values. Check distinct_truncated.",
          {**FILTER, "time": TEXT, "since": TEXT, "until": TEXT, **PROFILE_OPTIONS}, "files"),
     tool("sigma_check", "Compile Sigma YAML files and report diagnostics.", {"rules": PATHS}, "rules"),
-    tool("sigma_run", "Match Sigma YAML rules against local events.", {**FILTER, "rules": PATHS}, "files", "rules"),
+    tool("sigma_run", "Match Sigma YAML rules against local events.", {**FILTER, "rules": PATHS, "correlation": TEXT}, "files", "rules"),
     tool("tree", "Reconstruct process lineage in input order.", FILTER, "files"),
 ]
 
@@ -88,6 +88,8 @@ def native_input(path):
         return "syslog"
     if name.endswith((".audit", ".auditd", "audit.log")):
         return "auditd"
+    if name.endswith((".otlp", ".otlp.json")):
+        return "otlp"
     if name.endswith(".json"):
         return "json"
     return "csv" if name.endswith(".csv") else "ndjson"
@@ -125,6 +127,8 @@ def command(config, name, args, stack):
         if op == "sigma_run":
             cmd.append("--rule")
         cmd.append(operand(path))
+    if "correlation" in args:
+        cmd.extend(["--correlation", operand(args["correlation"])])
     if op != "sigma_check":
         if op == "query":
             cmd.append(args["sql"])
