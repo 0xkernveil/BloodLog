@@ -14,6 +14,7 @@ priv struct Span {
 }
 
 priv struct Partial {
+    priv resume: u64 = 0
     priv schema: SchemaProfile = SchemaProfile {}
     priv pairs: Map<str, u64> = Map.new()
     priv sigma_candidates: u64 = 0
@@ -104,7 +105,10 @@ priv fn make_key(row: std.json.DocNode, p: Plan, interval: Option<i64>) -> Optio
 }
 
 priv fn buffer_event(mut part: Partial, p: Plan, row: std.json.DocNode, raw: [u8], newline: bool) {
-    let cap = if p.columns.is_empty() { p.max_buffer } else { std.num.min(p.max_buffer, MAX_RECORD + 1) }
+    // Only the ordered Parquet reducer knows which rows fall within --limit.
+    // It charges those rows against the group budget, including newlines.
+    let cap = if p.export_parquet { part.data.len() + MAX_RECORD + 1 }
+        else if p.columns.is_empty() { p.max_buffer } else { std.num.min(p.max_buffer, MAX_RECORD + 1) }
     let end = if newline { cap - 1 } else { cap }
     let ok = if p.columns.is_empty() { append_token(mut part.data, raw, end) }
         else { project(mut part.data, row, p.columns, end) }
@@ -206,6 +210,13 @@ priv fn scan_events(bytes: [u8], plan: Plan, kind: Input, consume: (mut Partial,
         }
         consume(mut part, doc.root(), raw, mut worker)
         if !part.error.is_empty() { break }
+        // Yield at a row boundary so even expanding remaps and projections
+        // can stage at most one row beyond the byte threshold.
+        if plan.export_parquet && start < bytes.len() &&
+            (part.matched == plan.group_rows || part.data.len() >= std.num.min(plan.max_buffer, BATCH)) {
+            part.resume = start
+            break
+        }
     }
     part
 }
@@ -255,14 +266,25 @@ priv fn batch(mut state: Reducer, plan: Plan, bytes: [u8], name: str, mut offset
     batch_as(mut state, plan, bytes, name, mut offset, kind)?
 }
 
+priv fn merge_partition(mut state: Reducer, plan: Plan, bytes: [u8], name: str, mut offset: u64, kind: Input, mut part: Partial)
+    needs { VrlHost, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let pos: u64 = 0
+    loop {
+        merge_part(mut state, plan, part, name, offset)?
+        if kind != .AuditEvent { offset += part.lines }
+        if part.resume == 0 { break }
+        pos += part.resume
+        part = scan_partition(bytes[pos..bytes.len()], plan, kind)
+    }
+}
+
 priv fn batch_as(mut state: Reducer, plan: Plan, bytes: [u8], name: str, mut offset: u64, kind: Input)
     needs { VrlHost, std.tasks.Tasks, std.sys.Stdio } fails { Problem, std.sys.IoError } {
     if bytes.len() == 0 { return }
     state.batches += 1
     if plan.threads == 1 || bytes.len() < 16384 {
         let part = scan_partition(bytes, plan, kind)
-        merge_part(mut state, plan, part, name, offset)?
-        if kind != .AuditEvent { offset += part.lines }
+        merge_partition(mut state, plan, bytes, name, mut offset, kind, mut part)?
         state.widest = std.num.max(state.widest, 1)
         return
     }
@@ -271,9 +293,9 @@ priv fn batch_as(mut state: Reducer, plan: Plan, bytes: [u8], name: str, mut off
         scan_partition(bytes[span.lo..span.hi], plan, kind)
     }
     state.widest = std.num.max(state.widest, ranges.len())
-    for part in pieces {
-        merge_part(mut state, plan, part, name, offset)?
-        if kind != .AuditEvent { offset += part.lines }
+    for i in 0..pieces.len() {
+        let span = ranges[i]
+        merge_partition(mut state, plan, bytes[span.lo..span.hi], name, mut offset, kind, mut pieces[i])?
     }
 }
 

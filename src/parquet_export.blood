@@ -143,10 +143,11 @@ priv fn parquet_lines(mut out: ParquetExport, mut emitted: u64, p: Plan, data: [
     while pos < data.len() && emitted < p.limit {
         let end = std.bytes.find_byte(data, pos, data.len(), '\n') + 1
         if end - pos > cap { fail Problem { message: "Parquet row exceeds buffer limit" } }
-        if out.rows == p.group_rows || out.lines.len() + end - pos > cap { parquet_group(mut out)? }
+        if out.lines.len() + end - pos > cap { parquet_group(mut out)? }
         out.lines.push_bytes(data[pos..end])
         out.rows += 1
         emitted += 1
+        if out.rows == p.group_rows || out.lines.len() == cap { parquet_group(mut out)? }
         pos = end
     }
 }

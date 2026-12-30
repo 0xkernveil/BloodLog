@@ -57,6 +57,7 @@ The [field profiler](../src/profile.blood) visits matched objects on the existin
 | Partitions | `-j 1..32`, default 4. EVTX also bounds parallel decoding |
 | Groups, timeline keys, live processes and active window keys | `--max-keys` defaults to 100,000, maximum 10,000,000 |
 | Event output | 8 MiB per projected record. Projected data per partition is capped at 8 MiB plus one byte for a final newline. Unprojected event buffers allow 64 MiB per partition |
+| Parquet export | Workers yield after one group of matches or 1 MiB of staged rows, whichever comes first. The last row may cross this byte threshold. `--max-buffer-bytes` lowers the threshold and strictly caps each emitted row and each output group, including newlines |
 | Group and DISTINCT keys | 8 MiB per key or group/value pair, 64 MiB combined encoded keys per partition and reducer. `--max-distinct` defaults to 100,000 pairs, maximum 10,000,000. Process and window state have separate budgets |
 | Profile fields | `--max-depth` defaults to 4, maximum 16. `--max-fields` defaults to 1,024, maximum 16,384. Each escaped path is capped at 8 MiB |
 | Profile values per field | `--max-distinct` defaults to 1,000, maximum 100,000. `--max-value-bytes` defaults to 256, maximum 65,536. `--top-values` defaults to 5, maximum 100 |

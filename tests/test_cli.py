@@ -3,6 +3,7 @@ import collections
 import csv
 import datetime as dt
 import json
+import os
 from pathlib import Path
 import random
 import subprocess
@@ -37,9 +38,67 @@ class Queries(unittest.TestCase):
         self.addCleanup(self.work.cleanup)
         self.root = Path(self.work.name)
 
-    def test_otlp_before_envelope_closes(self):
+    def test_otlp_auto_preserves_ndjson_with_resource_logs(self):
+        for resources in ([], [{"scopeLogs": [{"logRecords": [{}]}]}]):
+            row = {"resourceLogs": resources, "event": "login"}
+            data = (json.dumps(row, separators=(",", ":")) + "\n") * 2
+            self.assertEqual(events("count", data=data), [{"count": 2}])
+            self.assertEqual(events("scan", data=data), [row, row])
+            envelope = json.dumps({"resourceLogs": resources})
+            self.assertEqual(events("count", data=envelope), [{"count": len(resources)}])
+
+    def test_auto_waits_for_otlp_or_event_suffix(self):
         import selectors
-        with subprocess.Popen([CLI, "scan"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        prefix = b'{"resourceLogs":[{"scopeLogs":[{"logRecords":[{"body":{"stringValue":"early"}}]}]}]'
+        for suffix in (b'}', b',"event":"login"}'):
+            with subprocess.Popen([CLI, "scan"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE) as proc:
+                try:
+                    proc.stdin.write(prefix)
+                    proc.stdin.flush()
+                    with selectors.DefaultSelector() as selector:
+                        selector.register(proc.stdout, selectors.EVENT_READ)
+                        self.assertFalse(selector.select(timeout=0.2), "classified an unfinished object")
+                        proc.stdin.write(suffix + b"\n")
+                        proc.stdin.flush()
+                        self.assertTrue(selector.select(timeout=4), "blocked on EOF")
+                    row = json.loads(proc.stdout.readline())
+                    if suffix == b'}':
+                        self.assertEqual(row["body"], "early")
+                    else:
+                        self.assertEqual(row, json.loads(prefix + suffix))
+                    out, err = proc.communicate(timeout=5)
+                    self.assertEqual((proc.returncode, out, err), (0, b"", b""))
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+
+    def test_otlp_explicit_nanosecond_fields(self):
+        for field in ("timeUnixNano", "observedTimeUnixNano"):
+            with self.subTest(field=field):
+                data = json.dumps({"resourceLogs": [{"scopeLogs": [{"logRecords": [{field: "1000000000"}]}]}]})
+                args = ("count", "--time", field)
+                self.assertEqual(events(*args, "--since", "2000-01-01", data=data), [{"count": 0}])
+                self.assertEqual(events(*args, "--since", "1970-01-01T00:00:01Z",
+                                        "--until", "1970-01-01T00:00:02Z", data=data), [{"count": 1}])
+
+    def test_otlp_compact_scalars(self):
+        args = ("count", "-i", "otlp", "--skip-invalid")
+        prefix = '{"resourceLogs":[{"scopeLogs":[{"logRecords":['
+        suffix = ']}]}]}'
+        for records in ("null,{}", "{},null", "true,{}", "{},-2.5e+3"):
+            with self.subTest(records=records):
+                result = run_cli(*args, data=prefix + records + suffix)
+                self.assertEqual(json.loads(result.stdout), {"count": 1})
+                self.assertEqual(json.loads(result.stderr)["invalid"], 1)
+        data = '{"resourceLogs":[{"unknown":42,"scopeLogs":[{"flag":false,"logRecords":[{}],"end":true}]}],"n":0}'
+        self.assertEqual(events(*args, data=data), [{"count": 1}])
+        for bad in ("nul", "falsex", "2e", "01"):
+            run_cli(*args, data=prefix + bad + ",{}" + suffix, expect=2)
+
+    def test_explicit_otlp_before_envelope_closes(self):
+        import selectors
+        with subprocess.Popen([CLI, "scan", "-i", "otlp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE) as proc:
             try:
                 proc.stdin.write(b'{"resourceLogs":[{"scopeLogs":[{"logRecords":[{"body":{"stringValue":"early"}}')
@@ -327,6 +386,40 @@ detection:
         for bad in (damaged, damaged[:-1], damaged[:-8] + b"bad!PAR1"):
             with self.assertRaises(ValueError):
                 validate(bad)
+
+    def test_parquet_tight_buffer_across_files(self):
+        if __package__:
+            from .parquet_check import validate
+        else:
+            from parquet_check import validate
+        row = '{"v":"1234567890"}\n'
+        one, a, b = [self.root / name for name in ("one", "a", "b")]
+        one.write_text(row * 2)
+        a.write_text(row)
+        b.write_text(row)
+        args = ("export-parquet", "--row-group-rows", 1, "--max-buffer-bytes", 32, "-j", 1)
+        outputs = []
+        for sources in ((one,), (a, b)):
+            path = self.root / f"{len(sources)}.pq"
+            run_cli(*args, "-o", path, *sources)
+            outputs.append(path.read_bytes())
+            self.assertEqual(validate(outputs[-1]), (["v"], [1, 1]))
+        self.assertEqual(*outputs)
+        # Exercise byte-based group closure and multiple worker resumptions.
+        one.write_text(row * 1200)
+        for jobs in (1, 4):
+            path = self.root / f"projected-{jobs}.pq"
+            result = run_cli("export-parquet", "-s", "v", "--max-buffer-bytes", 32,
+                             "--stats", "-j", jobs, "-o", path, one)
+            self.assertEqual(validate(path.read_bytes()), (["v"], [1] * 1200))
+            stats = json.loads(result.stderr)
+            self.assertEqual((stats["rows"], stats["matched"], stats["emitted"]), (1200, 1200, 1200))
+        too_big = self.root / "large.pq"
+        large = row.replace("1234567890", "x" * 32)
+        run_cli(*args, "-o", too_big, data=large, expect=2)
+        self.assertFalse(too_big.exists())
+        run_cli(*args, "-o", too_big, "--limit", 1, data=row + large)
+        self.assertEqual(validate(too_big.read_bytes()), (["v"], [1]))
 
     def test_parquet_export_roundtrip(self):
         try:
@@ -1005,6 +1098,50 @@ print(rss if sys.platform == 'darwin' else rss * 1024, p.stdout.decode()[:40])
         self.assertEqual(json.loads(result.stderr)["rejected_files"], 1)
         self.assertTrue(json.loads(result.stdout)["file"].endswith("bad.yml"))
         run_cli("sigma", "-r", rules, ROOT / "examples/processes.ndjson", expect=2)
+
+    def direct_sink(self, *producer_args):
+        # Record every attempted put, including replays with identical document IDs.
+        tool = self.root / "db-tool"
+        tool.write_text("""#!/usr/bin/env python3
+import json, pathlib, sys
+writes = pathlib.Path("writes")
+if sys.argv[1] == "batch":
+    with writes.open("ab") as out:
+        for line in sys.stdin.buffer:
+            out.write(line)
+            print(json.dumps({"op": "put", "id": json.loads(line)["id"], "rev": 1}))
+elif writes.exists():
+    print(json.dumps({"commit": 1, "parents": [], "rev": 1, "changes": len(writes.read_bytes().splitlines())}))
+""")
+        tool.chmod(0o700)
+        return subprocess.run([CLI, "export-blooddb", self.root, "--checkpoint", "progress.json",
+                               "--", "sigma", "-r", ROOT / "examples/correlation/auth.yml", *producer_args],
+                              cwd=self.root, env={**os.environ, "BLOODDB_BIN": str(tool)},
+                              capture_output=True, input=b"", timeout=15)
+
+    def test_blooddb_zero_row_checkpoint_checks_digest(self):
+        source = ROOT / "examples/auth.ndjson"
+        first = self.direct_sink(source)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        path = self.root / "progress.json"
+        saved = json.loads(path.read_text())
+        self.assertEqual(saved["rows"], 6)
+        saved["rows"] = 0
+        path.write_text(json.dumps(saved))
+        writes = self.root / "writes"
+        original = writes.read_bytes()
+        replay = self.direct_sink(source)
+        self.assertEqual(writes.read_bytes(), original)
+        self.assertNotEqual(replay.returncode, 0)
+        self.assertIn(b"prefix differs", replay.stderr)
+
+    def test_blooddb_filename_after_separator(self):
+        (self.root / "-o").write_bytes((ROOT / "examples/auth.ndjson").read_bytes())
+        rejected = self.direct_sink("-o", "out")
+        self.assertIn(b"sink owns the output", rejected.stderr)
+        result = self.direct_sink("--", "-o")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["documents"], 6)
 
     def test_blooddb_formats_identity_and_duplicate_protection(self):
         source = self.root / 'é:"x".ndjson'

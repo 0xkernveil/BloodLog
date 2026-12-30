@@ -151,7 +151,7 @@ Query one virtual table named `logs`. Supply paths as CLI operands. Put projecti
 | `ndjson`, `jsonl` | default | UTF-8 object per line. Blank lines ignored and final newline optional |
 | `raw` | explicit only | Nonempty UTF-8 line in `message` with surrounding whitespace retained |
 | `json` | .json | One object or a streamed array of objects. Pretty printing allowed |
-| `otlp` | .otlp, .otlp.json or leading `{"resourceLogs":[` | OTLP JSON log export requests |
+| `otlp` | .otlp, .otlp.json or a sole `resourceLogs` array | OTLP JSON log export requests |
 | `csv` | .csv | Comma-separated, strict quoting, up to 4,096 columns with unique nonempty headers |
 | `syslog` | .syslog or syslog | PRI, facility, severity, timestamp, host, app and message when available |
 | `auditd`, `audit` | .audit, .auditd or audit.log suffix | Requires type and audit message header. Node supplies host. Raw line retained |
@@ -173,13 +173,13 @@ printf '%s\n' 'node=h1 type=SYSCALL msg=audit(1710000000.017:123): pid=27 ppid=1
 ./bloodlog timeline --bucket 1m --group-by severityText examples/service.otlp.json
 ```
 
-Use `-i otlp` or its alias `--format otlp` for one or more JSON export requests. Use `-i otlp -f json` to choose JSON output. Automatic recognition looks for the literal first key `resourceLogs` followed by an array, allowing whitespace. Use explicit input for escaped keys, long preambles and ambiguous streams. Use `-i json` or `-i ndjson` to inspect the original envelope.
+Use `-i otlp` or its alias `--format otlp` for one or more JSON export requests. Use `-i otlp -f json` to choose JSON output. Automatic recognition checks that the first object contains only the literal key `resourceLogs` with an array value. An additional field such as `event` keeps the input in its ordinary JSON or NDJSON reader. The probe waits for the closing brace or the 8 MiB event limit. Use `-i otlp` to stream records before the first request closes, or for escaped keys, extra metadata and long preambles. Use `-i json` or `-i ndjson` to inspect the original envelope.
 
 Each entry in `resourceLogs[].scopeLogs[].logRecords[]` yields one event. Place `resource` before `scopeLogs` and `scope` before `logRecords` when present. Late context is rejected because earlier records may already have been emitted. Empty arrays are valid. Source positions count records across envelopes within each file.
 
 - Read resource and scope metadata through `resource.attributes.service.name`, `scope.name`, `scope.version` and `scope.attributes`. Literal dotted keys in an attribute map take precedence over nested traversal.
 - `attributes` and `body` decode recursive AnyValue objects into JSON scalars, arrays and objects. Integers retain signed 64-bit precision, byte values keep their base64 text and nonfinite doubles keep their string spelling.
-- `severityNumber`, `severityText`, `flags`, `traceId` and `spanId` retain their names. IDs use lowercase hex. Both Unix nanosecond fields become integers. The derived UTC `timestamp` uses nonzero `timeUnixNano` first, then nonzero `observedTimeUnixNano`. No event time is invented if both are missing or zero.
+- `severityNumber`, `severityText`, `flags`, `traceId` and `spanId` retain their names. IDs use lowercase hex. Both Unix nanosecond fields become integers and retain nanosecond units when selected with `--time`. The derived UTC `timestamp` uses nonzero `timeUnixNano` first, then nonzero `observedTimeUnixNano`. No event time is invented if both are missing or zero.
 - Each framed value and normalized record is limited to 8 MiB. Resource and scope contexts each allow 1 MiB after normalization. AnyValue nesting allows 32 levels and each attribute list allows 16,384 unique keys. `--skip-invalid` skips record-level semantic errors. Broken framing and invalid context stop the stream. This reader accepts JSON files and pipes only, without an OTLP network listener.
 
 ### Linux auditd

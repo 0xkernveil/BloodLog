@@ -57,7 +57,13 @@ priv fn duration(s: str) -> i64 fails { Problem } {
 }
 
 priv fn event_time(row: std.json.DocNode, key: Option<Field>) -> Option<i64> {
-    if key is .Some(k) { return timestamp(text_field(row, k) ?? return .None) }
+    if key is .Some(k) {
+        let value = text_field(row, k) ?? return .None
+        if k.name == "timeUnixNano" || k.name == "observedTimeUnixNano" {
+            return .Some(std.num.parse_i64(value) ?? return .None)
+        }
+        return timestamp(value)
+    }
     for name in ["timestamp", "@timestamp", "ts", "time", "UtcTime", "TimeCreated"] {
         if row.get(name) is .Some(v) {
             if v.is_object() || v.is_null() { continue }

@@ -1,5 +1,32 @@
 namespace bloodlog
 
+// Keep the first candidate intact for the ordinary reader. A resourceLogs
+// array followed by another member is still an event. Once the candidate
+// exceeds MAX_RECORD it cannot be a single NDJSON or JSON event.
+priv fn detect_otlp(mut prefix: std.bytes.Bytes, fd: Option<std.os.Fd>) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    while prefix.len() < 4096 && otlp_prefix(prefix.view_of()).is_none() {
+        if read_chunk(fd, mut prefix)? == 0 { return false }
+    }
+    if !(otlp_prefix(prefix.view_of()) ?? false) { return false }
+    let pos = std.bytes.find_byte(prefix.view_of(), 0, prefix.len(), '[')
+    let array = std.json.Framer.new()
+    let done = false
+    loop {
+        let data = prefix.view_of()
+        if !done {
+            match array.feed(data[pos..data.len()]) {
+                .Value { consumed, .. } => { pos += consumed; done = true }
+                .NeedMore => pos = data.len()
+                _ => return false
+            }
+        }
+        while pos < data.len() && blank(data[pos]) { pos += 1 }
+        if pos < data.len() { return data[pos] == '}' }
+        if pos > MAX_RECORD { return true }
+        if read_chunk(fd, mut prefix)? == 0 { return false }
+    }
+}
+
 // Walk only the envelope punctuation here. The JSON framer validates each
 // key, metadata object and record, including values split across reads.
 priv struct OtlpStream {
@@ -30,11 +57,16 @@ priv fn otlp_expect(mut s: OtlpStream, fd: Option<std.os.Fd>, ch: u8) needs { st
 }
 
 priv fn otlp_value(mut s: OtlpStream, fd: Option<std.os.Fd>) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, Problem } {
-    let _ = otlp_peek(mut s, fd)? ?? fail Problem { message: BAD_OTLP }
+    let first = otlp_peek(mut s, fd)? ?? fail Problem { message: BAD_OTLP }
+    let scalar = first != '{' && first != '[' && first != '"'
     let f = std.json.Framer.with_options(std.json.FramerOptions { max_value_bytes: .Some(MAX_RECORD) })
     loop {
-        let data = s.chunk.view_of()[s.pos..s.chunk.len()]
-        match f.feed(data) {
+        // The framer expects a standalone JSON value. End bare scalars
+        // before envelope punctuation, leaving it for the caller to validate.
+        let chunk = s.chunk.view_of()
+        let end = if scalar { std.bytes.find_byte3(chunk, s.pos, chunk.len(), ',', ']', '}') } else { chunk.len() }
+        let data = chunk[s.pos..end]
+        match f.feed_eof(data, end < chunk.len()) {
             .Value { span, consumed } => {
                 s.pos += consumed
                 return f.value(data, span).to_vec()

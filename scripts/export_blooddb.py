@@ -75,6 +75,8 @@ def export(args, command):
                     or saved.get("head") != commit or type(saved.get("rows")) is not int or saved["rows"] < 0):
                 raise ValueError("incompatible checkpoint or changed BloodDB head")
             skip = saved["rows"]
+            if skip == 0 and digest.hexdigest() != saved["digest"]:
+                raise ValueError("operation prefix differs from checkpoint")
         else:
             previous = save(checkpoint, dict(version=1, job=job, head=commit, rows=0,
                                              digest=digest.hexdigest()), None)
@@ -151,8 +153,11 @@ def main():
         parser.error("expected -- followed by sigma, vrl or correlate")
     if not 1 <= args.batch_size <= 4096:
         parser.error("batch size must be in 1..4096")
-    if any(arg in ("-o", "--output") for arg in command):
-        parser.error("the sink owns the output")
+    for arg in command:
+        if arg == "--":
+            break
+        if arg in ("-o", "--output"):
+            parser.error("the sink owns the output")
     try:
         export(args, command)
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
