@@ -37,6 +37,40 @@ class Queries(unittest.TestCase):
         self.addCleanup(self.work.cleanup)
         self.root = Path(self.work.name)
 
+    def test_profile_null_filters_inspect_the_field(self):
+        data = '{}\n{"v":null}\n{"v":[]}\n{"v":[null]}\n{"v":[null,1]}'
+        for op, types in [("=", {"null": 1}), ("!=", {"array": 3})]:
+            with self.subTest(op=op):
+                row, = events("profile", "-f", "ndjson", "-w", f"v {op} null", data=data)
+                self.assertEqual(row["types"], types)
+
+    def test_sigma_explicit_null_and_large_integer_filters(self):
+        rules = self.root / "fields.yml"
+        rules.write_text("""title: Explicit null
+logsource: {}
+detection:
+  selection:
+    v: null
+  condition: selection
+---
+title: Large integer
+logsource: {}
+detection:
+  selection:
+    id|gt: '18446744073709551616'
+  condition: selection
+""")
+        data = '{}\n{"v":[null]}\n{"v":null}\n{"id":18446744073709551616}\n{"id":18446744073709551617}'
+        for mode in ("linear", "auto"):
+            with self.subTest(mode=mode):
+                rows = events("sigma", "-r", rules, "--sigma-mode", mode, "--with-source", data=data)
+                self.assertEqual([r["source"]["row"] for r in rows], [3, 5])
+
+    def test_tree_ignores_failed_boolean_exec(self):
+        data = ndjson([{"type": "SYSCALL", "syscall": 59, "pid": 2, "ppid": 0, "success": ok}
+                       for ok in (False, True)])
+        self.assertEqual([r["node"] for r in events("tree", data=data)], [2])
+
     def test_profile_wire_types_presence_and_exact_tokens(self):
         tokens = ['"1"', r'"\u0031"', '1', '1.0', '1.00', '1E0', '-0', '18446744073709551616',
                   'true', 'false', 'null', '[1,2]', '{}']
@@ -300,6 +334,62 @@ sys.exit(p.returncode)
                 self.assertLess(int(result.stdout), 64 * 1024 * 1024)
         self.assertIn(b"group limit", run_cli("count", "--group-by", paths, big, expect=2).stderr)
         self.assertIn(b"event output", run_cli("scan", "-j", "1", "-s", "a" * 4096, small, expect=2).stderr)
+
+    def test_timeline_sort_does_not_duplicate_group_payloads(self):
+        # Distinct minutes keep each output bucket small. Even with LIMIT 1
+        # all keys must be retained for chronological sorting.
+        path = self.root / "timeline.ndjson"
+        with path.open("w") as data:
+            for i in reversed(range(1536)):
+                data.write(json.dumps({"ts": i * 60, "x": "a" * 32768}) + "\n")
+        measure = """
+import resource, subprocess, sys
+p = subprocess.run(sys.argv[1:], capture_output=True, check=True, timeout=15)
+rss = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+print(rss if sys.platform == 'darwin' else rss * 1024, p.stdout.decode()[:40])
+"""
+
+        def peak(command):
+            proc = subprocess.run([sys.executable, "-I", "-c", measure, ROOT / "build/bloodlog",
+                                   command, "--bucket", "1m", "--group-by", "x", "--limit", "1", "-j", "1", path],
+                                  capture_output=True, check=True, timeout=20)
+            rss, first = proc.stdout.split(maxsplit=1)
+            if command == "timeline":
+                self.assertTrue(first.startswith(b"1970-01-01T00:00:00Z  1"))
+            return int(rss)
+
+        # The equivalent grouped count carries the same payload. Allow
+        # allocator variation but less than one extra copy of the keys.
+        self.assertLess(peak("timeline"), peak("count") + 24 * 1024 * 1024)
+
+    def test_nested_keys_charge_only_last_decoded_member(self):
+        data = r'{"ts":0,"x":[{"é":{"old":123},"\u00e9":1.00}]}'
+        value = '[{"é":1.00}]'.encode()
+        group = b'{"x":' + value + b'}'
+        for args, size in [
+                (["query", "select count(distinct x) from logs"], len(value)),
+                (["count", "--group-by", "x"], len(group)),
+                (["timeline", "--bucket", "1m", "--group-by", "x", "-f", "json"], 20 + len(group))]:
+            with self.subTest(args=args):
+                expected = run_cli(*args, data=data).stdout
+                self.assertEqual(run_cli(*args, "--max-buffer-bytes", size, data=data).stdout, expected)
+                run_cli(*args, "--max-buffer-bytes", size - 1, data=data, expect=2)
+
+    def test_profile_exact_integer_filter_outside_machine_range(self):
+        data = '{"id":18446744073709551616}\n{"id":18446744073709551617}'
+        report = json.loads(run_cli("profile", "-f", "json", "-w", "id>18446744073709551616", data=data).stdout)
+        self.assertEqual(report["events"], 1)
+        self.assertEqual(report["fields"][0]["top_values"], [{"value": 18446744073709551617, "count": 1}])
+
+    def test_explicit_and_inferred_sysmon_time_agree(self):
+        for suffix in ("", "Z", "+01:00"):
+            with self.subTest(suffix=suffix):
+                data = '{"UtcTime":"2026-01-01 01:00:00.123' + suffix + '"}'
+                args = ["timeline", "--bucket", "1h", "-f", "ndjson"]
+                hour = "00" if suffix == "+01:00" else "01"
+                expected = [{"bucket_start": f"2026-01-01T{hour}:00:00Z", "count": 1}]
+                self.assertEqual(events(*args, data=data), expected)
+                self.assertEqual(events(*args, "--time", "UtcTime", data=data), expected)
 
     def test_buffer_boundaries(self):
         data = '{"a":"x"}\n'

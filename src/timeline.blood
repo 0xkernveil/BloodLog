@@ -3,17 +3,19 @@ namespace bloodlog
 // Whole-minute UTC timestamps are always 20 bytes (YYYY-MM-DDTHH:MM:SSZ).
 // Sorting the bounded composite keys orders both intervals and their groups.
 priv fn emit_timeline(mut state: Reducer, p: Plan) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let keys: Vec<str> = []
-    for key in state.groups.keys_view() { keys.push(key.clone()) }
-    keys.sort()
+    let keys = state.groups.keys_view()
+    let counts = state.groups.values_view()
+    let order: Vec<u64> = []
+    for i in 0..keys.len() { order.push(i) }
+    order.sort_by { a, b => std.text.cmp(keys[a], keys[b]) }
     let peak: u64 = 0
     let totals: Vec<u64> = []
     let i: u64 = 0
     while i < keys.len() {
-        let start = keys[i][0..20].clone()
+        let start = keys[order[i]][0..20].clone()
         let count: u64 = 0
-        while i < keys.len() && keys[i].starts_with(start) {
-            count += state.groups.get(keys[i]) ?? 0
+        while i < keys.len() && keys[order[i]].starts_with(start) {
+            count += counts[order[i]]
             i += 1
         }
         totals.push(count)
@@ -22,7 +24,7 @@ priv fn emit_timeline(mut state: Reducer, p: Plan) needs { std.sys.Stdio } fails
     i = 0
     for count in totals {
         if state.writer.emitted >= state.writer.limit { break }
-        let start = keys[i][0..20].clone()
+        let start = keys[order[i]][0..20].clone()
         let line = ""
         if p.output == .Text {
             line = "$start  $count  "
@@ -32,10 +34,11 @@ priv fn emit_timeline(mut state: Reducer, p: Plan) needs { std.sys.Stdio } fails
             if !p.groups.is_empty() { line.push(",\"groups\":[") }
         }
         let first = i
-        while i < keys.len() && keys[i].starts_with(start) {
+        while i < keys.len() && keys[order[i]].starts_with(start) {
             if !p.groups.is_empty() {
-                let key = keys[i][20..keys[i].len()]
-                let n = state.groups.get(keys[i]) ?? 0
+                let index = order[i]
+                let key = keys[index][20..keys[index].len()]
+                let n = counts[index]
                 if p.output == .Text { line.push("  $key=$n") }
                 else {
                     if i != first { line.push(",") }

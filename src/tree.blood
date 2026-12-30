@@ -69,7 +69,7 @@ priv fn capture_process(mut part: Partial, p: Plan, row: std.json.DocNode) {
     if !exit && !code.is_empty() && code != "1" && code != "4688" { return }
     if kind == "SYSCALL" {
         let call = pick(row, ["syscall"])
-        let success = pick(row, ["success"])
+        let success = if row.get("success") is .Some(v) { as_text(v) } else { "" }
         let arch = std.text.ascii_lower_str(pick(row, ["arch"]))
         let x64 = arch.is_empty() || arch == "c000003e" || arch == "x86_64" || arch == "0xc000003e"
         let arm = arch == "c00000b7" || arch == "aarch64" || arch == "arm64" || arch == "0xc00000b7"

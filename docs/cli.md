@@ -44,7 +44,7 @@ printf '%s\n' '{"nested":{"users":["alex"]}}' | ./bloodlog -s nested.users.0
 - Literal top-level names win. Dotted traversal such as `a.b.0` supports numeric array indexes.
 - Quote strings containing whitespace or operators. Protect the entire expression from the shell.
 - `--select` or `-s` accepts comma-separated fields and emits a flat object with null for missing keys.
-- Array comparisons succeed for any matching element, including `!=`. Use `not tags=demo` to exclude a tag. Presence operators inspect the field itself.
+- Array comparisons succeed for any matching element, including `!=`. Use `not tags=demo` to exclude a tag. Presence and null tests inspect the field itself, including empty arrays.
 
 | Operator | Meaning |
 |---|---|
@@ -53,7 +53,7 @@ printf '%s\n' '{"nested":{"users":["alex"]}}' | ./bloodlog -s nested.users.0
 | `contains`, `icontains` | Case-sensitive or insensitive substring |
 | `startswith`, `endswith` | Case-sensitive prefix or suffix |
 | `~`, `matches` | Blood regex compiled before reading logs |
-| `>`, `>=`, `<`, `<=` | Numeric comparison using signed or unsigned integers when possible, then floating point |
+| `>`, `>=`, `<`, `<=` | Exact ordering for integer pairs of any length. Fractions and exponents use floating point |
 | `cidr` | IPv4 or IPv6 membership within the same address family |
 | `exists`, `missing` | Presence or absence without a right operand |
 | `= null`, `!= null` | Explicit null or present non-null value. Missing keys match neither. Quote "null" for text |

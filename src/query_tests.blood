@@ -22,3 +22,12 @@ test "malformed predicates fail before scanning" {
         assert (try Matcher.compile(s)).is_err()
     }
 }
+
+test "integer comparisons remain exact beyond signed and unsigned 64-bit bounds" {
+    assert compare_number("-9223372036854775809", "-9223372036854775808", .Lt)
+    assert !compare_number("18446744073709551615", "18446744073709551616", .Ge)
+    assert compare_number("0018446744073709551617", "18446744073709551616", .Gt)
+    assert compare_number("-000", "0", .Ge)
+    assert compare_number("2e2", "199", .Gt)
+    assert !compare_number("18446744073709551617x", "1", .Gt)
+}

@@ -30,6 +30,8 @@ priv fn timestamp(s: str) -> Option<i64> {
         // ISO calendar dates and local date-times use UTC, independent of host settings.
         if s.len() == 10 { return timestamp("${s}T00:00:00Z") }
         if s.len() < 19 || !s.is_char_boundary(19) { return .None }
+        // Normalize the Sysmon separator before handling an optional zone.
+        if s.byte(10) == ' ' { return timestamp("${s[0..10]}T${s[11..s.len()]}") }
         let zone = s[19..s.len()]
         if !zone.contains("+") && !zone.contains("-") && !zone.ends_with("Z") && !zone.ends_with("z") {
             return timestamp("${s}Z")
@@ -59,12 +61,7 @@ priv fn event_time(row: std.json.DocNode, key: Option<Field>) -> Option<i64> {
     for name in ["timestamp", "@timestamp", "ts", "time", "UtcTime", "TimeCreated"] {
         if row.get(name) is .Some(v) {
             if v.is_object() || v.is_null() { continue }
-            let s = as_text(v)
-            // Sysmon UtcTime has no zone suffix and uses a space separator.
-            if name == "UtcTime" && s.len() >= 19 && s.byte(10) == ' ' {
-                return timestamp("${s[0..10]}T${s[11..s.len()]}Z")
-            }
-            return timestamp(s)
+            return timestamp(as_text(v))
         }
     }
     .None

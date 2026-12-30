@@ -83,15 +83,8 @@ priv fn project(mut into: std.bytes.Bytes, row: std.json.DocNode, keys: Vec<Fiel
     append_fields(mut into, row, keys, end, false, false)
 }
 
-priv struct Member {
-    priv name: str
-    priv lo: u64
-    priv hi: u64
-}
-
-// Doc bounds recursion to 128 levels. Sort decoded keys, preserving the
-// last occurrence of a duplicate like DocNode.get. Value spans avoid
-// repeated linear field lookups and never pass numbers through f64.
+// Save cursors on the original tape so shadowed members never consume
+// the key budget. Revisit only the final value of each decoded key.
 priv fn canonical_value(mut into: std.bytes.Bytes, v: std.json.DocNode, cap: u64) -> bool {
     if v.as_str_bytes() is .Some(decoded) {
         if into.len() + std.json.bytes_encoded_len(decoded) > cap { return false }
@@ -112,31 +105,37 @@ priv fn canonical_value(mut into: std.bytes.Bytes, v: std.json.DocNode, cap: u64
         into.push_byte(']')
         return true
     }
-    let members: Vec<Member> = []
-    let values = std.bytes.Bytes.new()
+    let members: Map<str, std.json.DocFields> = Map.new()
     let remaining = cap - into.len() - 2
     let fields = v.fields()
-    while fields.next(v) is .Some(f) {
-        let overhead = std.json.bytes_encoded_len(f.key()) + (if members.is_empty() { 1 } else { 2 })
-        if overhead + values.len() > remaining { return false }
-        remaining -= overhead
-        let lo = values.len()
-        if !canonical_value(mut values, f.value, remaining) { return false }
-        members.push(Member { name: f.key_str(), lo, hi: values.len() })
+    loop {
+        let cursor = fields
+        let .Some(f) = fields.next(v) else { break }
+        let name = f.key_str()
+        if !members.contains(name) {
+            // Reserve punctuation and at least one byte per value.
+            let minimum = std.json.bytes_encoded_len(f.key()) + (if members.is_empty() { 2 } else { 3 })
+            if minimum > remaining { return false }
+            remaining -= minimum
+        }
+        members.insert(move name, cursor)
     }
-    members.sort_by { a, b =>
-        if a.name != b.name { std.text.cmp(a.name, b.name) }
-        else if a.lo == b.lo { .Equal } else if a.lo < b.lo { .Less } else { .Greater }
-    }
+    let names = members.keys_view()
+    let cursors = members.values_view()
+    let order: Vec<u64> = []
+    for i in 0..names.len() { order.push(i) }
+    order.sort_by { a, b => std.text.cmp(names[a], names[b]) }
     into.push_byte('{')
-    let first = true
-    for i in 0..members.len() {
-        if i + 1 < members.len() && members[i].name == members[i + 1].name { continue }
-        if !first { into.push_byte(',') }
-        first = false
-        std.json.push_str(mut into, members[i].name)
+    for i in order {
+        let cursor = cursors[i]
+        let .Some(f) = cursor.next(v) else { return false }
+        let comma = i != order[0]
+        let needed = std.json.str_encoded_len(names[i]) + (if comma { 2 } else { 1 })
+        if into.len() + needed > cap - 1 { return false }
+        if comma { into.push_byte(',') }
+        std.json.push_str(mut into, names[i])
         into.push_byte(':')
-        into.push_bytes(values.view_of()[members[i].lo..members[i].hi])
+        if !canonical_value(mut into, f.value, cap - 1) { return false }
     }
     into.push_byte('}')
     true

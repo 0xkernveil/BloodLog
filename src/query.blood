@@ -24,10 +24,37 @@ priv fn predicate(key: str, op: Operator, value: str, insensitive: bool) -> Pred
         return Predicate { key: move path, op, value: value.clone(), pattern: .Some(Box.new(move pattern)) }
     }
     if op == .Lt || op == .Le || op == .Gt || op == .Ge {
-        let _ = std.num.parse_f64(value) ?? fail Problem { message: "expected a number after comparison on '$key'" }
+        if integer_start(value).is_none() {
+            let _ = std.num.parse_f64(value) ?? fail Problem { message: "expected a number after comparison on '$key'" }
+        }
     }
     let encoded = if insensitive { std.text.lower(value) } else { value.clone() }
     Predicate { key: move path, op, value: move encoded, insensitive }
+}
+
+// Return the first significant digit of an integer, or its length for zero.
+// Fractions and exponents keep the existing floating-point comparison.
+priv fn integer_start(s: str) -> Option<u64> {
+    let i: u64 = if s.starts_with("-") || s.starts_with("+") { 1 } else { 0 }
+    if i == s.len() { return .None }
+    while i < s.len() && s.byte(i) == '0' { i += 1 }
+    for j in i..s.len() {
+        if s.byte(j) < '0' || s.byte(j) > '9' { return .None }
+    }
+    .Some(i)
+}
+
+priv fn integer_order(lhs: str, rhs: str) -> Option<Ordering> {
+    let i = integer_start(lhs)?
+    let j = integer_start(rhs)?
+    let negative = i < lhs.len() && lhs.starts_with("-")
+    let other_negative = j < rhs.len() && rhs.starts_with("-")
+    if negative != other_negative { return .Some(if negative { .Less } else { .Greater }) }
+    let a = lhs.len() - i
+    let b = rhs.len() - j
+    if a != b { return .Some(if (a < b) != negative { .Less } else { .Greater }) }
+    if negative { return .Some(std.text.cmp(rhs[j..rhs.len()], lhs[i..lhs.len()])) }
+    .Some(std.text.cmp(lhs[i..lhs.len()], rhs[j..rhs.len()]))
 }
 
 priv fn compare_number(lhs: str, rhs: str, op: Operator) -> bool {
@@ -38,11 +65,12 @@ priv fn compare_number(lhs: str, rhs: str, op: Operator) -> bool {
             return if op == .Lt { a < b } else if op == .Le { a <= b } else if op == .Gt { a > b } else { a >= b }
         }
     }
-    let unsigned_left: Option<u64> = try std.num.parse_u64(lhs)
-    let unsigned_right: Option<u64> = try std.num.parse_u64(rhs)
-    if unsigned_left is .Some(a) {
-        if unsigned_right is .Some(b) {
-            return if op == .Lt { a < b } else if op == .Le { a <= b } else if op == .Gt { a > b } else { a >= b }
+    if integer_order(lhs, rhs) is .Some(order) {
+        return match op {
+            .Lt => order == .Less
+            .Le => order != .Greater
+            .Gt => order == .Greater
+            _ => order != .Less
         }
     }
     let a = std.num.parse_f64(lhs) ?? return false
@@ -51,8 +79,6 @@ priv fn compare_number(lhs: str, rhs: str, op: Operator) -> bool {
 }
 
 priv fn test_scalar(p: Predicate, v: std.json.DocNode) -> bool {
-    if p.op == .Null { return v.is_null() }
-    if p.op == .NonNull { return !v.is_null() }
     if v.is_null() || v.is_object() || v.is_array() { return false }
     if !p.insensitive && !p.windash && (p.op == .Eq || p.op == .Ne) {
         let bytes = v.as_str_bytes() ?? v.raw_bytes()
@@ -83,6 +109,8 @@ priv fn matches_predicate(row: std.json.DocNode, p: Predicate) -> bool {
     let result = lookup(row, p.key) { v =>
         if p.op == .Exists { return true }
         if p.op == .Missing { return false }
+        if p.op == .Null { return v.is_null() }
+        if p.op == .NonNull { return !v.is_null() }
         if v.is_array() {
             let it = v.elems()
             while it.next(v) is .Some(elem) {
