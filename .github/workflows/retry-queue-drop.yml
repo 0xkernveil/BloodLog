@@ -1,0 +1,47 @@
+name: Retry queue drops
+
+on:
+  workflow_run:
+    workflows: ["Native verification"]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+
+jobs:
+  retry:
+    if: >-
+      github.event.workflow_run.run_attempt < 2 &&
+      (github.event.workflow_run.conclusion == 'cancelled' || github.event.workflow_run.conclusion == 'failure')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Rerun failed jobs only on hosted runner acquisition timeout
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          jobs_json="$(gh api "repos/${REPO}/actions/runs/${RUN_ID}/jobs?per_page=100")"
+          real_failures="$(printf '%s' "$jobs_json" | jq '[.jobs[] | select(.conclusion == "failure" and (.steps | length) > 0)] | length')"
+          if [ "$real_failures" -gt 0 ]; then
+            echo "Skipping auto-rerun: ${real_failures} job(s) failed during execution."
+            exit 0
+          fi
+          candidate_ids="$(printf '%s' "$jobs_json" | jq -r '.jobs[] | select(.conclusion == "cancelled" and (.steps | length) == 0) | .id')"
+          acquired_timeout=0
+          for job_id in $candidate_ids; do
+            if gh api "repos/${REPO}/check-runs/${job_id}/annotations" \
+              --jq '.[].message' | grep -q "not acquired by Runner"; then
+              acquired_timeout=1
+              break
+            fi
+          done
+          if [ "$acquired_timeout" -eq 1 ]; then
+            echo "Detected hosted runner acquisition timeout on run ${RUN_ID}; requesting single rerun of failed jobs."
+            gh api -X POST "repos/${REPO}/actions/runs/${RUN_ID}/rerun-failed-jobs"
+          else
+            echo "No hosted runner acquisition timeout found on run ${RUN_ID}."
+          fi
